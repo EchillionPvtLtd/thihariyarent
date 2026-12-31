@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thihariya Rent | Vehicles &amp; Properties for Rent</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=2" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
+  <meta name="description" content="Community rental directory for vehicles and properties in Thihariya, Kalagedihena, Nittambuwa, and Udugoda, Gampaha District, Sri Lanka." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/css/style.css" />
+  <style>
+    .app-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: #0a0a0a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 24px;
+      transition: opacity 0.3s ease, visibility 0.3s ease;
+    }
+    .app-splash.is-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .app-splash-logo {
+      height: 36px;
+      width: auto;
+      max-width: min(260px, 72vw);
+      object-fit: contain;
+      display: block;
+    }
+    .app-splash-bar {
+      width: 140px;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+      position: relative;
+    }
+    .app-splash-bar::after {
+      content: '';
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 48%;
+      background: #facc15;
+      animation: splashSlide 1s ease-in-out infinite;
+    }
+    @keyframes splashSlide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(220%); }
+    }
+  </style>
+</head>
+<body>
+  <div id="app-splash" class="app-splash" role="status" aria-label="Loading Thihariya Rent">
+    <img src="/images/thihariya-rent-logo.png?v=3" alt="Thihariya Rent" class="app-splash-logo" />
+    <div class="app-splash-bar" aria-hidden="true"></div>
+  </div>
+  <div id="offline-overlay" class="offline-overlay" aria-live="polite" hidden></div>
+  <header id="site-header" class="site-header"></header>
+  <main id="app-root" class="app-root"></main>
+  <footer id="site-footer" class="site-footer"></footer>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

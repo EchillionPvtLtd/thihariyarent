@@ -1,0 +1,1102 @@
+import { apiRequest, escapeHtml, formatPrice, formatUnit, initials, extractCoordsFromMapUrl, confirmAction, toast, spinnerHtml, icon } from '../api.js';
+import { state, navigate, refreshBootstrap } from '../state.js';
+import { renderHeader } from '../components/header.js';
+import { initPickerMap } from '../components/mapHelper.js';
+import { renderUserProfileView } from './userPage.js';
+
+export async function renderDashboard(root, params) {
+  if (!state.user) {
+    navigate('/login');
+    return;
+  }
+
+  let activeTab = params.get('tab') || 'public';
+  const editIdParam = params.get('edit') ? Number(params.get('edit')) : null;
+  if (editIdParam) activeTab = 'new';
+
+  let myListings = [];
+  let publicData = null;
+  let limits = state.limits;
+  let usage = state.usage;
+  let editingListing = null;
+
+  async function loadMyData() {
+    const res = await apiRequest('/api/my/listings');
+    myListings = res.listings || [];
+    limits = res.limits || state.limits;
+    usage = res.usage || state.usage;
+    state.limits = limits;
+    state.usage = usage;
+    if (state.user) {
+      if (res.isVerified !== undefined) state.user.is_verified = Boolean(res.isVerified);
+      if (res.verificationPending !== undefined) state.user.verification_pending = Boolean(res.verificationPending);
+      if (res.accountType) state.user.account_type = res.accountType;
+    }
+    if (editIdParam && !editingListing) {
+      editingListing = myListings.find((l) => l.id === editIdParam) || null;
+    }
+  }
+
+  root.innerHTML = `<div class="container section">${spinnerHtml('Loading account...')}</div>`;
+
+  try {
+    await loadMyData();
+  } catch (err) {
+    root.innerHTML = `<div class="container section"><div class="alert alert-error">${escapeHtml(err.message)}</div></div>`;
+    return;
+  }
+
+  const getAcctType = () =>
+    state.user.role === 'admin' ? 'both' : ['vehicle', 'house', 'both'].includes(state.user.account_type) ? state.user.account_type : 'both';
+
+  function quotaBlock() {
+    const acctType = getAcctType();
+    const showV = acctType === 'vehicle' || acctType === 'both';
+    const showH = acctType === 'house' || acctType === 'both';
+    const twoCol = !(showV && showH);
+    const vPct = Math.min(100, Math.round((usage.vehicles / Math.max(1, limits.maxVehicles)) * 100));
+    const hPct = Math.min(100, Math.round((usage.houses / Math.max(1, limits.maxHouses)) * 100));
+    const vMaxLabel = state.user.role === 'admin' ? 'Unlimited' : limits.maxVehicles;
+    const hMaxLabel = state.user.role === 'admin' ? 'Unlimited' : limits.maxHouses;
+    return `
+      <div class="quota-grid dash-quota-grid${twoCol ? ' two-cols' : ''}">
+        ${
+          showV
+            ? `<div class="quota-box">
+                 <div class="quota-label">Vehicles</div>
+                 <div class="quota-num">${usage.vehicles} / ${vMaxLabel}</div>
+                 <div class="quota-bar"><div class="quota-bar-fill ${usage.vehicles >= limits.maxVehicles ? 'full' : ''}" style="width:${state.user.role === 'admin' ? 10 : vPct}%"></div></div>
+               </div>`
+            : ''
+        }
+        ${
+          showH
+            ? `<div class="quota-box">
+                 <div class="quota-label">Properties</div>
+                 <div class="quota-num">${usage.houses} / ${hMaxLabel}</div>
+                 <div class="quota-bar"><div class="quota-bar-fill ${usage.houses >= limits.maxHouses ? 'full' : ''}" style="width:${state.user.role === 'admin' ? 10 : hPct}%"></div></div>
+               </div>`
+            : ''
+        }
+        <div class="quota-box">
+          <div class="quota-label">Max Photos</div>
+          <div class="quota-num">${limits.maxImages}</div>
+          <div class="field-hint dash-quota-hint" style="margin-top:4px;">Per listing (admin limit)</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderListingsTab() {
+    return `
+      <div class="panel-card">
+        <div class="dash-panel-head">
+          <h2>My Listings (${myListings.length})</h2>
+          <button type="button" class="btn btn-yellow btn-sm" id="btn-go-new">Add Listing</button>
+        </div>
+        ${
+          !myListings.length
+            ? `<div class="empty-state"><h3>No listings yet</h3><p>Click "Add Listing" to upload your first vehicle or property.</p></div>`
+            : `
+          <div class="table-wrap dash-table-desktop">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Photo</th>
+                  <th>Title</th>
+                  <th>Category</th>
+                  <th>Rate</th>
+                  <th>Area</th>
+                  <th>Status</th>
+                  <th>Photos</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${myListings
+                  .map(
+                    (l) => `
+                  <tr>
+                    <td>
+                      ${l.thumbnail ? `<img class="table-thumb" src="${escapeHtml(l.thumbnail)}" alt="" />` : `<div class="table-thumb listing-no-img" style="font-size:10px;">None</div>`}
+                    </td>
+                    <td>
+                      <a href="/listings/${l.id}" data-link style="font-weight:700;">${escapeHtml(l.title)}</a>
+                      ${l.is_featured ? `<span class="badge badge-yellow" style="margin-left:4px;font-size:9.5px;">Featured</span>` : ''}
+                    </td>
+                    <td>${l.category === 'vehicle' ? 'Vehicle' : 'Property'}</td>
+                    <td style="font-weight:700;white-space:nowrap;">Rs. ${formatPrice(l.price)} ${formatUnit(l.price_unit)}</td>
+                    <td>${escapeHtml(l.area_name || '-')}</td>
+                    <td><span class="badge ${l.status === 'active' ? 'badge-green' : l.status === 'rented' ? 'badge-rented' : 'badge-hidden'}">${escapeHtml(l.status)}</span></td>
+                    <td>${l.images.length} / ${limits.maxImages}</td>
+                    <td>
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-sm btn-outline" data-edit-id="${l.id}">Edit</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-del-id="${l.id}">Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="dash-mobile-list">
+            ${myListings
+              .map(
+                (l) => `
+              <div class="dash-m-card">
+                <a href="/listings/${l.id}" data-link class="dash-m-top">
+                  ${
+                    l.thumbnail
+                      ? `<img class="dash-m-thumb" src="${escapeHtml(l.thumbnail)}" alt="" loading="lazy" />`
+                      : `<div class="dash-m-thumb dash-m-empty">No photo</div>`
+                  }
+                  <div class="dash-m-info">
+                    <div class="dash-m-badges">
+                      <span class="badge ${l.status === 'active' ? 'badge-green' : l.status === 'rented' ? 'badge-rented' : 'badge-hidden'}">${escapeHtml(l.status)}</span>
+                      ${l.is_featured ? `<span class="badge badge-yellow">Featured</span>` : ''}
+                      <span class="dash-m-cat">${l.category === 'vehicle' ? 'Vehicle' : 'Property'}</span>
+                    </div>
+                    <div class="dash-m-title">${escapeHtml(l.title)}</div>
+                    <div class="dash-m-price">Rs. ${formatPrice(l.price)} <span>${formatUnit(l.price_unit)}</span></div>
+                    <div class="dash-m-meta">${escapeHtml(l.area_name || '-')} | ${l.images.length}/${limits.maxImages} photos</div>
+                  </div>
+                </a>
+                <div class="dash-m-actions">
+                  <button type="button" class="btn btn-sm btn-outline" data-edit-id="${l.id}">Edit</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-del-id="${l.id}">Delete</button>
+                </div>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        `
+        }
+      </div>
+    `;
+  }
+
+  function renderListingFormTab() {
+    const isEdit = Boolean(editingListing);
+    const l = editingListing || {};
+    const acctType = getAcctType();
+    const category = isEdit ? l.category : acctType === 'house' ? 'house' : 'vehicle';
+    const isVehLocked = state.user.role !== 'admin' && category === 'vehicle';
+    const ownerHasCoords =
+      state.user.lat !== null &&
+      state.user.lng !== null &&
+      state.user.lat !== undefined &&
+      state.user.lng !== undefined &&
+      state.user.lat !== '' &&
+      state.user.lng !== '' &&
+      Number.isFinite(Number(state.user.lat)) &&
+      Number.isFinite(Number(state.user.lng));
+    const d = l.details || {};
+    const { provinces, districts, areas } = state.locations;
+    const defaultLat =
+      isVehLocked && ownerHasCoords
+        ? Number(state.user.lat)
+        : Number(l.lat || state.user.lat || state.settings.map_default_lat || 7.1265);
+    const defaultLng =
+      isVehLocked && ownerHasCoords
+        ? Number(state.user.lng)
+        : Number(l.lng || state.user.lng || state.settings.map_default_lng || 80.0706);
+    const defaultGmap = isVehLocked
+      ? state.user.google_map_url || ''
+      : l.google_map_url || state.user.google_map_url || '';
+
+    const existingImgs = isEdit ? l.images || [] : [];
+
+    return `
+      <div class="panel-card">
+        <div class="dash-panel-head">
+          <h2>${isEdit ? `Edit Listing #${l.id}` : 'Add Listing'}</h2>
+          ${isEdit ? `<button type="button" class="btn btn-sm btn-outline" id="cancel-edit-btn">Cancel Edit</button>` : ''}
+        </div>
+        <div id="listing-form-alert"></div>
+
+        <form id="listing-form">
+          <div class="field">
+            <label>Listing Category *</label>
+            ${
+              acctType === 'both'
+                ? `<div class="inline-mode-switch">
+                     <button type="button" data-form-cat="vehicle" class="${category === 'vehicle' ? 'active' : ''}" ${isEdit ? 'disabled' : ''}>Vehicle</button>
+                     <button type="button" data-form-cat="house" class="${category === 'house' ? 'active' : ''}" ${isEdit ? 'disabled' : ''}>Property</button>
+                   </div>`
+                : `<div class="acct-type-pill">
+                     <span class="badge badge-dark">${category === 'house' ? 'Property Account' : 'Vehicle Account'}</span>
+                     <span class="field-hint" style="margin:0;">Your account is registered for ${category === 'house' ? 'properties' : 'vehicles'} only.</span>
+                   </div>`
+            }
+            <input type="hidden" name="category" id="lf-category" value="${category}" />
+            <div class="field-hint" id="lf-quota-note"></div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="lf-title">Title *</label>
+              <input id="lf-title" name="title" class="input" required value="${escapeHtml(l.title || '')}" placeholder="e.g. Suzuki Wagon R 2018 or 2BR Annex / Room Thihariya" />
+            </div>
+            <div class="field">
+              <label for="lf-status">Availability</label>
+              <select id="lf-status" name="status" class="select">
+                <option value="active" ${l.status === 'active' || !l.status ? 'selected' : ''}>Available</option>
+                <option value="rented" ${l.status === 'rented' ? 'selected' : ''}>Rented</option>
+                <option value="hidden" ${l.status === 'hidden' ? 'selected' : ''}>Hidden (Draft)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="lf-price">Price (LKR Rs.) *</label>
+              <input id="lf-price" name="price" type="number" min="1" step="1" class="input" required value="${escapeHtml(l.price || '')}" placeholder="6500" />
+            </div>
+            <div class="field">
+              <label for="lf-unit">Billing Unit</label>
+              <select id="lf-unit" name="price_unit" class="select">
+                <option value="day" ${(l.price_unit || (category === 'vehicle' ? 'day' : 'month')) === 'day' ? 'selected' : ''}>Per Day</option>
+                <option value="week" ${l.price_unit === 'week' ? 'selected' : ''}>Per Week</option>
+                <option value="month" ${(l.price_unit || (category === 'vehicle' ? 'day' : 'month')) === 'month' ? 'selected' : ''}>Per Month</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lf-deposit">Deposit / Key Money</label>
+              <input id="lf-deposit" name="deposit" class="input" value="${escapeHtml(l.deposit || '')}" placeholder="e.g. Rs. 15,000 or 6 months" />
+            </div>
+          </div>
+
+          <div id="lf-dynamic-specs"></div>
+
+          <div class="field">
+            <label for="lf-desc">Description</label>
+            <textarea id="lf-desc" name="description" class="textarea" placeholder="Describe condition, rules, included facilities, nearby landmarks...">${escapeHtml(l.description || '')}</textarea>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="lf-phone">Contact Phone</label>
+              <input id="lf-phone" name="contact_phone" class="input" value="${escapeHtml(l.contact_phone || state.user.phone || '')}" />
+            </div>
+            <div class="field">
+              <label for="lf-wa">WhatsApp Number</label>
+              <input id="lf-wa" name="contact_whatsapp" class="input" value="${escapeHtml(l.contact_whatsapp || state.user.whatsapp || '')}" placeholder="94771234567" />
+            </div>
+          </div>
+
+          <div class="panel-card" style="background:var(--soft);border:0;padding:20px;">
+            <h3 style="margin:0 0 14px;font-size:15px;">Location &amp; Map Pin</h3>
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="lf-province">Province</label>
+                <select id="lf-province" name="province_id" class="select">
+                  ${provinces
+                    .map(
+                      (p) =>
+                        `<option value="${p.id}" ${Number(l.province_id || provinces[0]?.id) === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="lf-district">District</label>
+                <select id="lf-district" name="district_id" class="select">
+                  ${districts
+                    .map(
+                      (dist) =>
+                        `<option value="${dist.id}" ${Number(l.district_id || districts[0]?.id) === dist.id ? 'selected' : ''}>${escapeHtml(dist.name)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="lf-area">Area</label>
+                <select id="lf-area" name="area_id" class="select">
+                  ${areas
+                    .map(
+                      (a) =>
+                        `<option value="${a.id}" data-lat="${a.lat || ''}" data-lng="${a.lng || ''}" ${Number(l.area_id || state.user.area_id || areas[0]?.id) === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="lf-address">Road / Landmark</label>
+              <input id="lf-address" name="address_line" class="input" value="${escapeHtml(l.address_line || '')}" placeholder="e.g. Kandy Road, near Thihariya Mosque" />
+            </div>
+            <div class="field">
+              <label for="lf-gmap">Google Map Link${isVehLocked ? ' (Locked to Profile)' : ' (Optional)'}</label>
+              <input id="lf-gmap" name="google_map_url" type="url" class="input${isVehLocked ? ' is-locked-field' : ''}" value="${escapeHtml(defaultGmap)}" placeholder="https://www.google.com/maps/@7.1265,80.0706,15z" ${isVehLocked ? 'readonly' : ''} />
+            </div>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="lf-lat">Latitude</label>
+                <input id="lf-lat" name="lat" type="number" step="0.000001" class="input${isVehLocked ? ' is-locked-field' : ''}" value="${defaultLat}" ${isVehLocked ? 'readonly' : ''} />
+              </div>
+              <div class="field">
+                <label for="lf-lng">Longitude</label>
+                <input id="lf-lng" name="lng" type="number" step="0.000001" class="input${isVehLocked ? ' is-locked-field' : ''}" value="${defaultLng}" ${isVehLocked ? 'readonly' : ''} />
+              </div>
+            </div>
+            <div class="field-hint" id="lf-map-hint">${
+              isVehLocked
+                ? ownerHasCoords
+                  ? 'Locked to your account shop location. To change it, update your location in Edit Profile.'
+                  : 'Vehicle location uses your account shop location. Set your Google Map link & coordinates in Edit Profile first.'
+                : 'Click the map or drag the pin to place your exact rental location.'
+            }</div>
+            <div id="lf-picker-map" class="picker-map"></div>
+          </div>
+
+          <div class="panel-card" style="background:var(--soft);border:0;padding:20px;">
+            <h3 style="margin:0 0 6px;font-size:15px;">Photos (Max ${limits.maxImages})</h3>
+            <p class="field-hint" style="margin:0 0 10px;">Upload clear daylight photos. Current admin limit: ${limits.maxImages} image(s) per listing.</p>
+            ${
+              existingImgs.length
+                ? `
+              <div style="margin-bottom:10px;">
+                <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Existing Images</div>
+                <div class="image-upload-grid" id="existing-imgs-grid">
+                  ${existingImgs
+                    .map(
+                      (img) => `
+                    <div class="upload-thumb" data-existing-id="${img.id}">
+                      <img src="${escapeHtml(img.image_url)}" alt="" />
+                      <button type="button" class="upload-thumb-remove" data-remove-existing="${img.id}" title="Remove">&times;</button>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+                : ''
+            }
+            <input id="lf-images" type="file" accept="image/*" multiple class="input" style="padding:7px;background:#fff;" />
+            <div class="image-upload-grid" id="new-imgs-preview"></div>
+          </div>
+
+          <button type="submit" class="btn btn-yellow btn-lg dash-submit-btn" id="lf-submit">${isEdit ? 'Save Changes' : 'Publish Listing'}</button>
+        </form>
+      </div>
+    `;
+  }
+
+  function renderProfileTab() {
+    const u = state.user;
+    const areas = state.locations.areas || [];
+    return `
+      <div class="panel-card">
+        <div class="dash-panel-head">
+          <h2>Profile &amp; Rental Business</h2>
+          <span class="badge ${u.account_type === 'house' ? 'badge-yellow' : 'badge-dark'}">${
+            u.role === 'admin'
+              ? 'Admin (All)'
+              : u.account_type === 'house'
+              ? 'Property Account'
+              : u.account_type === 'vehicle'
+              ? 'Vehicle Account'
+              : 'Vehicles & Properties'
+          }</span>
+        </div>
+        <div id="verify-alert"></div>
+        ${
+          u.is_verified
+            ? `<div class="verify-box is-verified">
+                 <div class="verify-box-text">
+                   <strong>${icon.verifiedTick} Verified Rental</strong>
+                   <span>Your account displays the red verified badge across Home and your listings.</span>
+                 </div>
+               </div>`
+            : u.verification_pending
+            ? `<div class="verify-box is-pending">
+                 <div class="verify-box-text">
+                   <strong>Verification Pending</strong>
+                   <span>Your request is waiting for admin review.</span>
+                 </div>
+                 <button type="button" id="btn-cancel-verify" class="btn btn-outline btn-sm">Cancel Request</button>
+               </div>`
+            : `<div class="verify-box">
+                 <div class="verify-box-text">
+                   <strong>Rental Verification</strong>
+                   <span>Send a request to admin to verify your rental account and earn the red verified badge.</span>
+                 </div>
+                 <button type="button" id="btn-request-verify" class="btn btn-dark btn-sm">Get Verified</button>
+               </div>`
+        }
+        <div id="profile-alert"></div>
+        <form id="profile-form">
+          <div class="field">
+            <label>Profile Image</label>
+            <div class="avatar-upload-preview">
+              ${
+                u.avatar_url
+                  ? `<img id="prof-avatar-preview" class="avatar-preview-img" src="${escapeHtml(u.avatar_url)}" alt="" />`
+                  : `<div id="prof-avatar-preview" class="avatar-preview-img">${escapeHtml(initials(u.name))}</div>`
+              }
+              <input id="p-avatar" name="avatar" type="file" accept="image/*" class="input" style="padding:6px;max-width:300px;" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="p-name">Display Name *</label>
+              <input id="p-name" name="name" class="input" required value="${escapeHtml(u.name)}" />
+            </div>
+            <div class="field">
+              <label for="p-shop">Rental / Business Name</label>
+              <input id="p-shop" name="shop_name" class="input" value="${escapeHtml(u.shop_name || '')}" placeholder="Optional business name" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="p-phone">Phone</label>
+              <input id="p-phone" name="phone" class="input" value="${escapeHtml(u.phone || '')}" />
+            </div>
+            <div class="field">
+              <label for="p-wa">WhatsApp</label>
+              <input id="p-wa" name="whatsapp" class="input" value="${escapeHtml(u.whatsapp || '')}" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="p-area">Area</label>
+            <select id="p-area" name="area_id" class="select">
+              <option value="">Select Area</option>
+              ${areas
+                .map(
+                  (a) =>
+                    `<option value="${a.id}" ${Number(u.area_id) === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="checkbox-row">
+              <input type="checkbox" name="is_shop" value="1" ${u.is_shop ? 'checked' : ''} />
+              Show as a local Rental Business
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="p-gmap">Google Map Link</label>
+            <input id="p-gmap" name="google_map_url" type="url" class="input" value="${escapeHtml(u.google_map_url || '')}" placeholder="https://www.google.com/maps/@7.1265,80.0706,15z" />
+            <div class="field-hint">Shown on your listing pages; coordinates auto-fill when available.</div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="p-lat">Latitude (OpenStreetMap Pin)</label>
+              <input id="p-lat" name="lat" type="number" step="0.000001" class="input" value="${u.lat ?? ''}" placeholder="7.126500" />
+            </div>
+            <div class="field">
+              <label for="p-lng">Longitude (OpenStreetMap Pin)</label>
+              <input id="p-lng" name="lng" type="number" step="0.000001" class="input" value="${u.lng ?? ''}" placeholder="80.070600" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="p-bio">About You / Business</label>
+            <textarea id="p-bio" name="bio" class="textarea">${escapeHtml(u.bio || '')}</textarea>
+          </div>
+
+          <div class="dash-form-actions">
+            <button type="submit" class="btn btn-yellow btn-lg">Save Profile</button>
+            <a href="/users/${u.id}" data-link class="btn btn-outline btn-lg">View Public Page</a>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  function draw() {
+    const content =
+      activeTab === 'public'
+        ? `<div id="dash-public-root"></div>`
+        : activeTab === 'new'
+        ? renderListingFormTab()
+        : activeTab === 'profile'
+        ? renderProfileTab()
+        : renderListingsTab();
+
+    root.innerHTML = `
+      <div class="page-banner dash-banner">
+        <div class="container">
+          <h1>My Dashboard</h1>
+          <p>Signed in as ${escapeHtml(state.user.name)}${state.user.shop_name ? ` | ${escapeHtml(state.user.shop_name)}` : ''}</p>
+        </div>
+      </div>
+
+      <section class="section dash-section">
+        <div class="container">
+          ${quotaBlock()}
+          <div class="dashboard-layout">
+            <div class="dash-main">${content}</div>
+            <aside class="side-nav dash-nav" aria-label="Account navigation">
+              <button type="button" data-dtab="public" class="dash-tab-public ${activeTab === 'public' ? 'active' : ''}">
+                <span class="dash-tab-public-label">Public Page</span>
+                <span class="dash-tab-public-sub">My Profile View</span>
+              </button>
+              <div class="dash-tab-stack">
+                <button type="button" data-dtab="listings" class="${activeTab === 'listings' ? 'active' : ''}">My Listings <span class="nav-count">${myListings.length}</span></button>
+                <button type="button" data-dtab="new" class="${activeTab === 'new' ? 'active' : ''}">${editingListing ? 'Edit Listing' : 'Add Listing'}</button>
+                <button type="button" data-dtab="profile" class="${activeTab === 'profile' ? 'active' : ''}">Edit Profile</button>
+              </div>
+              ${state.user.role === 'admin' ? `<a href="/admin" data-link class="dash-admin-link">Admin Panel</a>` : ''}
+            </aside>
+          </div>
+        </div>
+      </section>
+    `;
+
+    root.querySelectorAll('[data-dtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.dtab;
+        if (activeTab !== 'new') editingListing = null;
+        draw();
+      });
+    });
+
+    if (activeTab === 'public') {
+      const mountEl = document.getElementById('dash-public-root');
+      renderUserProfileView(mountEl, state.user.id, {
+        embedded: true,
+        cachedData: publicData,
+        onLoaded: (d) => {
+          publicData = d;
+        },
+      });
+    }
+    if (activeTab === 'listings') bindListingsTab();
+    if (activeTab === 'new') bindListingFormTab();
+    if (activeTab === 'profile') bindProfileTab();
+  }
+
+  function bindListingsTab() {
+    document.getElementById('btn-go-new')?.addEventListener('click', () => {
+      editingListing = null;
+      activeTab = 'new';
+      draw();
+    });
+    root.querySelectorAll('[data-edit-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        editingListing = myListings.find((l) => l.id === Number(btn.dataset.editId)) || null;
+        activeTab = 'new';
+        draw();
+      });
+    });
+    root.querySelectorAll('[data-del-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.delId);
+        const ok = await confirmAction({
+          title: 'Delete Listing',
+          message: 'Permanently delete this listing and all of its photos?',
+          confirmText: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await apiRequest(`/api/listings/${id}`, { method: 'DELETE' });
+          toast('Listing deleted.');
+          publicData = null;
+          await loadMyData();
+          draw();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+  }
+
+  function bindListingFormTab() {
+    const isEdit = Boolean(editingListing);
+    const l = editingListing || {};
+    const d = l.details || {};
+    const catInput = document.getElementById('lf-category');
+    const dynSpecs = document.getElementById('lf-dynamic-specs');
+    const quotaNote = document.getElementById('lf-quota-note');
+    const removeIds = new Set();
+    let newFiles = [];
+
+    document.getElementById('cancel-edit-btn')?.addEventListener('click', () => {
+      editingListing = null;
+      activeTab = 'listings';
+      draw();
+    });
+
+    function renderDynamicFields(cat) {
+      if (state.user.role !== 'admin' && !isEdit) {
+        const used = cat === 'vehicle' ? usage.vehicles : usage.houses;
+        const max = cat === 'vehicle' ? limits.maxVehicles : limits.maxHouses;
+        quotaNote.innerHTML =
+          used >= max
+            ? `<span style="color:var(--danger);font-weight:700;">Limit reached (${used}/${max}). Remove an existing ${cat} or contact admin.</span>`
+            : `Quota: ${used} of ${max} ${cat}(s) used.`;
+      } else {
+        quotaNote.textContent = '';
+      }
+
+      if (cat === 'vehicle') {
+        dynSpecs.innerHTML = `
+          <div class="form-grid-3">
+            <div class="field">
+              <label>Vehicle Type</label>
+              <select name="d_vehicleType" class="select">
+                ${['Car', 'Van', 'SUV', 'Three-Wheeler', 'Motorbike', 'Lorry']
+                  .map((t) => `<option value="${t}" ${d.vehicleType === t ? 'selected' : ''}>${t}</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Brand / Make</label>
+              <input name="d_brand" class="input" value="${escapeHtml(d.brand || '')}" placeholder="Toyota, Suzuki, Honda" />
+            </div>
+            <div class="field">
+              <label>Model</label>
+              <input name="d_model" class="input" value="${escapeHtml(d.model || '')}" placeholder="Wagon R, Prius, Dio" />
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label>Year</label>
+              <input name="d_year" class="input" value="${escapeHtml(d.year || '')}" placeholder="2018" />
+            </div>
+            <div class="field">
+              <label>Transmission</label>
+              <select name="d_transmission" class="select">
+                <option value="Automatic" ${d.transmission === 'Automatic' ? 'selected' : ''}>Automatic</option>
+                <option value="Manual" ${d.transmission === 'Manual' ? 'selected' : ''}>Manual</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Fuel Type</label>
+              <select name="d_fuel" class="select">
+                ${['Petrol', 'Diesel', 'Hybrid', 'Electric']
+                  .map((f) => `<option value="${f}" ${d.fuel === f ? 'selected' : ''}>${f}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label>Seats</label>
+              <input name="d_seats" class="input" value="${escapeHtml(d.seats || '')}" placeholder="4" />
+            </div>
+            <div class="field">
+              <label>AC</label>
+              <select name="d_ac" class="select">
+                <option value="Yes" ${d.ac === 'Yes' ? 'selected' : ''}>Yes</option>
+                <option value="No" ${d.ac === 'No' ? 'selected' : ''}>No</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Driver Option</label>
+              <select name="d_driverOption" class="select">
+                ${['Self-Drive', 'With Driver', 'Both']
+                  .map((o) => `<option value="${o}" ${d.driverOption === o ? 'selected' : ''}>${o}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Mileage Limit</label>
+              <input name="d_mileageLimit" class="input" value="${escapeHtml(d.mileageLimit || '')}" placeholder="100 km / day" />
+            </div>
+            <div class="field">
+              <label>Plate Prefix</label>
+              <input name="d_plateArea" class="input" value="${escapeHtml(d.plateArea || '')}" placeholder="WP CBD" />
+            </div>
+          </div>
+        `;
+      } else {
+        dynSpecs.innerHTML = `
+          <div class="form-grid-3">
+            <div class="field">
+              <label>Property Type</label>
+              <select name="d_propertyType" class="select">
+                ${['House', 'Annex', 'Upstairs Unit', 'Room', 'Commercial']
+                  .map((t) => `<option value="${t}" ${d.propertyType === t ? 'selected' : ''}>${t}</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Bedrooms</label>
+              <input name="d_bedrooms" class="input" value="${escapeHtml(d.bedrooms || '')}" placeholder="3" />
+            </div>
+            <div class="field">
+              <label>Bathrooms</label>
+              <input name="d_bathrooms" class="input" value="${escapeHtml(d.bathrooms || '')}" placeholder="2" />
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label>Floor Area (sq ft)</label>
+              <input name="d_sqft" class="input" value="${escapeHtml(d.sqft || '')}" placeholder="1400" />
+            </div>
+            <div class="field">
+              <label>Land Size (Perches)</label>
+              <input name="d_perches" class="input" value="${escapeHtml(d.perches || '')}" placeholder="10" />
+            </div>
+            <div class="field">
+              <label>Furnishing</label>
+              <select name="d_furnished" class="select">
+                ${['Unfurnished', 'Semi-Furnished', 'Furnished']
+                  .map((f) => `<option value="${f}" ${d.furnished === f ? 'selected' : ''}>${f}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label>Parking</label>
+              <input name="d_parking" class="input" value="${escapeHtml(d.parking || '')}" placeholder="1 Car / Bike" />
+            </div>
+            <div class="field">
+              <label>AC</label>
+              <input name="d_ac" class="input" value="${escapeHtml(d.ac || '')}" placeholder="No / Master Bedroom" />
+            </div>
+            <div class="field">
+              <label>Water &amp; Electricity</label>
+              <input name="d_utilities" class="input" value="${escapeHtml(d.utilities || '')}" placeholder="Separate Meters" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Minimum Lease</label>
+              <input name="d_minLease" class="input" value="${escapeHtml(d.minLease || '')}" placeholder="12 Months" />
+            </div>
+            <div class="field">
+              <label>Road Access</label>
+              <input name="d_roadAccess" class="input" value="${escapeHtml(d.roadAccess || '')}" placeholder="12 ft Tarred Road" />
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    renderDynamicFields(catInput.value);
+
+    // Draggable pin map picker (locked for non-admin vehicle listings)
+    const gmapInput = document.getElementById('lf-gmap');
+    const latInput = document.getElementById('lf-lat');
+    const lngInput = document.getElementById('lf-lng');
+    const mapHintEl = document.getElementById('lf-map-hint');
+    const ownerHasCoords =
+      state.user.lat !== null &&
+      state.user.lng !== null &&
+      state.user.lat !== undefined &&
+      state.user.lng !== undefined &&
+      state.user.lat !== '' &&
+      state.user.lng !== '' &&
+      Number.isFinite(Number(state.user.lat)) &&
+      Number.isFinite(Number(state.user.lng));
+    const isVehLocked = (cat) => state.user.role !== 'admin' && cat === 'vehicle';
+
+    const picker = initPickerMap(document.getElementById('lf-picker-map'), {
+      lat: Number(latInput.value),
+      lng: Number(lngInput.value),
+      zoom: 14,
+      category: catInput.value,
+      locked: isVehLocked(catInput.value),
+      onChange: (la, ln) => {
+        if (isVehLocked(catInput.value)) return;
+        latInput.value = la;
+        lngInput.value = ln;
+      },
+    });
+
+    const applyLocationLock = (cat) => {
+      const locked = isVehLocked(cat);
+      [gmapInput, latInput, lngInput].forEach((el) => {
+        if (!el) return;
+        el.readOnly = locked;
+        el.classList.toggle('is-locked-field', locked);
+      });
+      if (locked) {
+        if (gmapInput) gmapInput.value = state.user.google_map_url || '';
+        if (ownerHasCoords) {
+          latInput.value = Number(state.user.lat);
+          lngInput.value = Number(state.user.lng);
+          picker?.setPosition(Number(state.user.lat), Number(state.user.lng), 15);
+        }
+        if (mapHintEl) {
+          mapHintEl.textContent = ownerHasCoords
+            ? 'Locked to your account shop location. To change it, update your location in Edit Profile.'
+            : 'Vehicle location uses your account shop location. Set your Google Map link & coordinates in Edit Profile first.';
+        }
+      } else if (mapHintEl) {
+        mapHintEl.textContent = 'Click the map or drag the pin to place your exact rental location.';
+      }
+      picker?.setLocked(locked);
+    };
+
+    latInput.addEventListener('change', () => {
+      if (!isVehLocked(catInput.value)) picker?.setPosition(latInput.value, lngInput.value);
+    });
+    lngInput.addEventListener('change', () => {
+      if (!isVehLocked(catInput.value)) picker?.setPosition(latInput.value, lngInput.value);
+    });
+    gmapInput?.addEventListener('input', (e) => {
+      if (isVehLocked(catInput.value)) return;
+      const coords = extractCoordsFromMapUrl(e.target.value);
+      if (coords) {
+        latInput.value = coords.lat;
+        lngInput.value = coords.lng;
+        picker?.setPosition(coords.lat, coords.lng, 15);
+      }
+    });
+
+    const lfProv = document.getElementById('lf-province');
+    const lfDist = document.getElementById('lf-district');
+    const lfArea = document.getElementById('lf-area');
+    const { districts: allDists, areas: allAreas } = state.locations;
+
+    const refreshLfAreas = (did) => {
+      const filtered = allAreas.filter((a) => !did || String(a.district_id) === String(did));
+      lfArea.innerHTML = filtered
+        .map(
+          (a) =>
+            `<option value="${a.id}" data-lat="${a.lat || ''}" data-lng="${a.lng || ''}">${escapeHtml(a.name)}</option>`
+        )
+        .join('');
+      const first = filtered[0];
+      if (!isVehLocked(catInput.value) && first && first.lat && first.lng) {
+        latInput.value = first.lat;
+        lngInput.value = first.lng;
+        picker?.setPosition(first.lat, first.lng, 14);
+      }
+    };
+
+    lfProv.addEventListener('change', () => {
+      const pid = lfProv.value;
+      const filteredDists = allDists.filter((d) => !pid || String(d.province_id) === String(pid));
+      lfDist.innerHTML = filteredDists
+        .map((d) => `<option value="${d.id}">${escapeHtml(d.name)}</option>`)
+        .join('');
+      refreshLfAreas(filteredDists[0]?.id || '');
+    });
+
+    lfDist.addEventListener('change', () => refreshLfAreas(lfDist.value));
+
+    lfArea.addEventListener('change', (e) => {
+      if (isVehLocked(catInput.value)) return;
+      const opt = e.target.selectedOptions[0];
+      if (opt && opt.dataset.lat && opt.dataset.lng) {
+        latInput.value = opt.dataset.lat;
+        lngInput.value = opt.dataset.lng;
+        picker?.setPosition(opt.dataset.lat, opt.dataset.lng, 14);
+      }
+    });
+
+    root.querySelectorAll('[data-form-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (isEdit) return;
+        const c = btn.dataset.formCat;
+        catInput.value = c;
+        root.querySelectorAll('[data-form-cat]').forEach((b) => b.classList.toggle('active', b === btn));
+        document.getElementById('lf-unit').value = c === 'vehicle' ? 'day' : 'month';
+        renderDynamicFields(c);
+        picker?.setCategory(c);
+        applyLocationLock(c);
+      });
+    });
+
+    // Existing image removals
+    root.querySelectorAll('[data-remove-existing]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const imgId = Number(btn.dataset.removeExisting);
+        removeIds.add(imgId);
+        btn.closest('.upload-thumb')?.remove();
+      });
+    });
+
+    // New image previews enforcing admin maxImages
+    const imgInput = document.getElementById('lf-images');
+    const previewGrid = document.getElementById('new-imgs-preview');
+    function renderNewPreviews() {
+      previewGrid.innerHTML = newFiles
+        .map(
+          (f, idx) => `
+        <div class="upload-thumb">
+          <img src="${URL.createObjectURL(f)}" alt="" />
+          <button type="button" class="upload-thumb-remove" data-remove-new="${idx}">&times;</button>
+        </div>
+      `
+        )
+        .join('');
+      previewGrid.querySelectorAll('[data-remove-new]').forEach((rb) => {
+        rb.addEventListener('click', () => {
+          const i = Number(rb.dataset.removeNew);
+          newFiles.splice(i, 1);
+          renderNewPreviews();
+        });
+      });
+    }
+
+    imgInput.addEventListener('change', () => {
+      const existingKept = isEdit ? (l.images || []).filter((i) => !removeIds.has(i.id)).length : 0;
+      const remaining = Math.max(0, limits.maxImages - existingKept);
+      const selected = Array.from(imgInput.files || []);
+      if (selected.length > remaining) {
+        toast(`Maximum ${limits.maxImages} image(s) allowed per listing. Taking the first ${remaining}.`, 'error');
+      }
+      newFiles = selected.slice(0, remaining);
+      renderNewPreviews();
+    });
+
+    // Submit
+    const form = document.getElementById('listing-form');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const alertEl = document.getElementById('listing-form-alert');
+      const submitBtn = document.getElementById('lf-submit');
+      alertEl.innerHTML = '';
+      submitBtn.disabled = true;
+
+      try {
+        const rawFd = new FormData(form);
+        const cat = rawFd.get('category');
+        const details = {};
+        for (const [k, v] of rawFd.entries()) {
+          if (k.startsWith('d_')) details[k.slice(2)] = v;
+        }
+
+        const fd = new FormData();
+        for (const field of [
+          'category',
+          'title',
+          'description',
+          'price',
+          'price_unit',
+          'deposit',
+          'status',
+          'province_id',
+          'district_id',
+          'area_id',
+          'address_line',
+          'lat',
+          'lng',
+          'google_map_url',
+          'contact_phone',
+          'contact_whatsapp',
+        ]) {
+          fd.set(field, String(rawFd.get(field) ?? ''));
+        }
+        fd.set('details', JSON.stringify(details));
+        if (isEdit) {
+          fd.set('remove_image_ids', JSON.stringify(Array.from(removeIds)));
+        }
+        newFiles.forEach((file) => fd.append('images', file));
+
+        await apiRequest(isEdit ? `/api/listings/${l.id}` : '/api/listings', {
+          method: isEdit ? 'PUT' : 'POST',
+          body: fd,
+        });
+
+        toast(isEdit ? 'Listing updated.' : 'Listing published!');
+        editingListing = null;
+        publicData = null;
+        await refreshBootstrap();
+        await loadMyData();
+        activeTab = 'listings';
+        draw();
+      } catch (err) {
+        alertEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+        submitBtn.disabled = false;
+      }
+    });
+  }
+
+  function bindProfileTab() {
+    document.getElementById('btn-request-verify')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const vAlert = document.getElementById('verify-alert');
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      if (vAlert) vAlert.innerHTML = '';
+      try {
+        const res = await apiRequest('/api/account/request-verification', { method: 'POST' });
+        publicData = null;
+        await refreshBootstrap();
+        draw();
+        const msg = res.message || 'Verification request sent to admin.';
+        const freshAlert = document.getElementById('verify-alert');
+        if (freshAlert) freshAlert.innerHTML = `<div class="alert alert-success">${escapeHtml(msg)}</div>`;
+        toast(msg);
+      } catch (err) {
+        if (vAlert) vAlert.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+        toast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Get Verified';
+      }
+    });
+
+    document.getElementById('btn-cancel-verify')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const vAlert = document.getElementById('verify-alert');
+      btn.disabled = true;
+      btn.textContent = 'Cancelling...';
+      if (vAlert) vAlert.innerHTML = '';
+      try {
+        const res = await apiRequest('/api/account/request-verification', { method: 'DELETE' });
+        publicData = null;
+        await refreshBootstrap();
+        draw();
+        const msg = res.message || 'Verification request cancelled.';
+        const freshAlert = document.getElementById('verify-alert');
+        if (freshAlert) freshAlert.innerHTML = `<div class="alert alert-success">${escapeHtml(msg)}</div>`;
+        toast(msg);
+      } catch (err) {
+        if (vAlert) vAlert.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+        toast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Cancel Request';
+      }
+    });
+
+    document.getElementById('p-gmap')?.addEventListener('input', (e) => {
+      const coords = extractCoordsFromMapUrl(e.target.value);
+      if (coords) {
+        document.getElementById('p-lat').value = coords.lat;
+        document.getElementById('p-lng').value = coords.lng;
+      }
+    });
+
+    document.getElementById('p-avatar')?.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      const prev = document.getElementById('prof-avatar-preview');
+      if (f && prev) {
+        prev.outerHTML = `<img id="prof-avatar-preview" class="avatar-preview-img" src="${URL.createObjectURL(f)}" alt="" />`;
+      }
+    });
+
+    const form = document.getElementById('profile-form');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const alertEl = document.getElementById('profile-alert');
+      alertEl.innerHTML = '';
+      try {
+        const fd = new FormData(form);
+        await apiRequest('/api/profile', { method: 'PUT', body: fd });
+        publicData = null;
+        await refreshBootstrap();
+        renderHeader();
+        alertEl.innerHTML = `<div class="alert alert-success">Profile saved.</div>`;
+        toast('Profile updated.');
+      } catch (err) {
+        alertEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+      }
+    });
+  }
+
+  draw();
+}

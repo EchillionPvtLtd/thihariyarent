@@ -1,0 +1,19 @@
+{
+  "name": "thihariya-rent",
+  "version": "1.0.0",
+  "description": "Thihariya Rent — Community vehicle and house rental directory for Thihariya, Gampaha District, Sri Lanka",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/server.js",
+    "seed": "node --no-warnings=ExperimentalWarning src/seed.js"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "cloudinary": "^2.12.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.1.0",
+    "jose": "^6.3.1",
+    "leaflet": "^1.9.4",
+    "multer": "^2.0.0"
+  }
+}

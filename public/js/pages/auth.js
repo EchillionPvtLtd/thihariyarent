@@ -1,0 +1,583 @@
+import { apiRequest, escapeHtml, extractCoordsFromMapUrl, openModal, toast } from '../api.js';
+import { state, navigate, refreshBootstrap } from '../state.js';
+import { renderHeader } from '../components/header.js';
+import {
+  googleSignInToken,
+  emailSignInToken,
+  emailSignUpToken,
+  firebaseSignOut,
+  friendlyFirebaseError,
+  isFirebaseConfigured,
+} from '../firebaseClient.js';
+
+const GOOGLE_G_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="flex-shrink:0"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88Z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.01c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.11A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28V6.61H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l3.99-3.11Z"/><path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.43-3.43C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l3.99 3.11c.95-2.85 3.6-4.97 6.72-4.97Z"/></svg>`;
+
+const FIREBASE_LEGACY_FALLBACK_CODES = new Set([
+  'auth/user-not-found',
+  'auth/invalid-credential',
+  'auth/wrong-password',
+  'auth/operation-not-allowed',
+  'auth/configuration-not-found',
+  'auth/not-configured',
+]);
+
+async function completeFirebaseLogin(idToken, errEl, btn, defaultLabel) {
+  const res = await apiRequest('/api/auth/firebase', {
+    method: 'POST',
+    body: { idToken, mode: 'login' },
+  });
+  if (res.needsRegistration) {
+    state.pendingFirebaseReg = {
+      idToken,
+      email: res.email || '',
+      name: res.name || '',
+      picture: res.picture || '',
+    };
+    toast('Complete your rental details to finish signing up.');
+    navigate('/register');
+    return;
+  }
+  state.pendingFirebaseReg = null;
+  await refreshBootstrap();
+  renderHeader();
+  toast(`Welcome back, ${res.user.name}!`);
+  navigate(res.user.role === 'admin' ? '/admin' : '/dashboard');
+}
+
+function renderGoogleButton(id, label = 'Continue with Google', dividerText = 'OR') {
+  return `
+    <button type="button" class="btn btn-google btn-lg btn-block" id="${id}">
+      ${GOOGLE_G_ICON}
+      <span>${escapeHtml(label)}</span>
+    </button>
+    <div class="auth-divider"><span>${escapeHtml(dividerText)}</span></div>
+  `;
+}
+
+const FIREBASE_SIGNUP_FALLBACK_CODES = new Set([
+  'auth/operation-not-allowed',
+  'auth/configuration-not-found',
+  'auth/not-configured',
+]);
+
+export function renderLogin(root) {
+  if (state.user) {
+    navigate('/dashboard');
+    return;
+  }
+
+  root.innerHTML = `
+    <div class="container auth-screen-login">
+      <div class="auth-wrap">
+        <h1>Sign In</h1>
+        <p class="auth-sub">Access your account to manage vehicles, properties, and your profile.</p>
+        <div id="login-error"></div>
+        ${renderGoogleButton('google-login-btn', 'Continue with Google', 'OR SIGN IN WITH EMAIL')}
+        <form id="login-form">
+          <div class="field">
+            <label for="l-email">Email Address</label>
+            <input id="l-email" name="email" type="email" class="input" required placeholder="you@example.com" />
+          </div>
+          <div class="field">
+            <label for="l-pass">Password</label>
+            <input id="l-pass" name="password" type="password" class="input" required placeholder="Enter password" />
+          </div>
+          <button type="submit" class="btn btn-yellow btn-lg btn-block" id="login-submit">Sign In</button>
+        </form>
+        <p style="margin:18px 0 0;font-size:13.5px;text-align:center;color:var(--muted);">
+          New to Thihariya Rent? <a href="/register" data-link style="font-weight:800;text-decoration:underline;color:#e52424;">Create an account</a>
+        </p>
+      </div>
+    </div>
+  `;
+
+  const errEl = document.getElementById('login-error');
+  const googleBtn = document.getElementById('google-login-btn');
+  googleBtn.addEventListener('click', async () => {
+    errEl.innerHTML = '';
+    googleBtn.disabled = true;
+    const origHtml = googleBtn.innerHTML;
+    googleBtn.textContent = 'Connecting to Google...';
+    try {
+      const { idToken } = await googleSignInToken();
+      await completeFirebaseLogin(idToken, errEl, googleBtn, origHtml);
+    } catch (err) {
+      const msg = err?.status ? err.message : friendlyFirebaseError(err);
+      if (err?.status === 403) {
+        await firebaseSignOut().catch(() => {});
+      }
+      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+      googleBtn.disabled = false;
+      googleBtn.innerHTML = origHtml;
+    }
+  });
+
+  const form = document.getElementById('login-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('login-submit');
+    errEl.innerHTML = '';
+    btn.disabled = true;
+    btn.textContent = 'Signing in...';
+    try {
+      const fd = new FormData(form);
+      const email = String(fd.get('email') || '').trim();
+      const password = String(fd.get('password') || '');
+
+      let firebaseToken = null;
+      let fbErr = null;
+      if (isFirebaseConfigured()) {
+        try {
+          const out = await emailSignInToken(email, password);
+          firebaseToken = out.idToken;
+        } catch (fe) {
+          fbErr = fe;
+        }
+      }
+
+      if (firebaseToken) {
+        // Do NOT mask server 403 (pending/denied/suspended) or needsRegistration
+        try {
+          await completeFirebaseLogin(firebaseToken, errEl, btn, 'Sign In');
+        } catch (apiErr) {
+          if (apiErr?.status === 403) {
+            await firebaseSignOut().catch(() => {});
+          }
+          throw apiErr;
+        }
+        return;
+      }
+
+      if (fbErr && !FIREBASE_LEGACY_FALLBACK_CODES.has(fbErr.code)) {
+        throw new Error(friendlyFirebaseError(fbErr));
+      }
+
+      // Fallback to server password auth for seeded legacy accounts (admin/demo)
+      const res = await apiRequest('/api/auth/login', {
+        method: 'POST',
+        body: { email, password },
+      });
+      state.pendingFirebaseReg = null;
+      await refreshBootstrap();
+      renderHeader();
+      toast(`Welcome back, ${res.user.name}!`);
+      navigate(res.user.role === 'admin' ? '/admin' : '/dashboard');
+    } catch (err) {
+      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+      btn.disabled = false;
+      btn.textContent = 'Sign In';
+    }
+  });
+}
+
+export function renderRegister(root) {
+  if (state.user) {
+    navigate('/dashboard');
+    return;
+  }
+
+  const pending = state.pendingFirebaseReg;
+  const areas = state.locations.areas || [];
+  const maxV = state.limits.globalMaxVehicles || 3;
+  const maxH = state.limits.globalMaxHouses || 1;
+  const maxI = state.limits.globalMaxImages || 4;
+
+  const avatarPreviewHtml = pending?.picture
+    ? `<img id="reg-avatar-preview" class="avatar-preview-img" src="${escapeHtml(pending.picture)}" alt="Google profile" />`
+    : `<div id="reg-avatar-preview" class="avatar-preview-img">Photo</div>`;
+
+  root.innerHTML = `
+    <div class="container">
+      <div class="auth-wrap" style="max-width:580px;">
+        <h1>Create Account</h1>
+        <p class="auth-sub" id="reg-sub-copy">Choose whether you are renting vehicles or properties (up to ${maxI} photo${maxI === 1 ? '' : 's'} per listing).</p>
+        <div id="reg-error"></div>
+
+        ${
+          pending
+            ? `
+          <div class="google-linked-note">
+            <div class="google-linked-meta">
+              ${GOOGLE_G_ICON}
+              <div>
+                <strong>Connected with Google</strong>
+                <span>${escapeHtml(pending.email)} | Complete the required fields below.</span>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="google-unlink-btn">Use another account</button>
+          </div>
+        `
+            : renderGoogleButton('google-reg-btn', 'Continue with Google', 'OR SIGN UP WITH EMAIL')
+        }
+
+        <form id="register-form" novalidate>
+          <div class="field">
+            <label>What are you renting? <span class="req-star">*</span></label>
+            <div class="inline-mode-switch" style="width:100%;">
+              <button type="button" style="flex:1;" data-reg-type="vehicle" class="active">Vehicles</button>
+              <button type="button" style="flex:1;" data-reg-type="house">Properties</button>
+            </div>
+            <input type="hidden" name="account_type" id="r-account-type" value="vehicle" />
+            <div class="field-hint" id="reg-type-hint">You can list up to ${maxV} vehicle${maxV === 1 ? '' : 's'} for rent. Each account supports one category only.</div>
+          </div>
+
+          <div class="field">
+            <label>Profile Image</label>
+            <div class="avatar-upload-preview">
+              ${avatarPreviewHtml}
+              <div>
+                <input id="r-avatar" name="avatar" type="file" accept="image/*" class="input" style="padding:6px;" />
+                <div class="field-hint">JPG, PNG, or WebP. Shown on your public rental profile page.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="r-name">Full Name <span class="req-star">*</span></label>
+              <input id="r-name" name="name" type="text" class="input" required value="${escapeHtml(pending?.name || '')}" placeholder="e.g. Mohamed Ashraff" />
+              <span class="field-error" data-err="name"></span>
+            </div>
+            <div class="field">
+              <label for="r-email">Email Address <span class="req-star">*</span></label>
+              <input id="r-email" name="email" type="email" class="input ${pending ? 'is-locked-field' : ''}" required value="${escapeHtml(pending?.email || '')}" ${pending ? 'readonly' : ''} placeholder="you@example.com" />
+              <span class="field-error" data-err="email"></span>
+            </div>
+          </div>
+
+          ${
+            pending
+              ? `
+            <div class="field">
+              <label for="r-phone">Phone Number <span class="req-star">*</span></label>
+              <input id="r-phone" name="phone" type="text" class="input" required placeholder="077 123 4567" />
+              <span class="field-error" data-err="phone"></span>
+            </div>
+          `
+              : `
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="r-phone">Phone Number <span class="req-star">*</span></label>
+                <input id="r-phone" name="phone" type="text" class="input" required placeholder="077 123 4567" />
+                <span class="field-error" data-err="phone"></span>
+              </div>
+              <div class="field">
+                <label for="r-pass">Password <span class="req-star">*</span></label>
+                <input id="r-pass" name="password" type="password" class="input" required minlength="6" placeholder="Min. 6 characters" />
+                <span class="field-error" data-err="password"></span>
+              </div>
+            </div>
+          `
+          }
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="r-area">Area <span class="req-star">*</span></label>
+              <select id="r-area" name="area_id" class="select" required>
+                <option value="">Select Area</option>
+                ${areas
+                  .map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`)
+                  .join('')}
+              </select>
+              <span class="field-error" data-err="area_id"></span>
+            </div>
+            <div class="field">
+              <label for="r-shop" id="r-shop-label">Rental / Business Name <span class="req-star">*</span></label>
+              <input id="r-shop" name="shop_name" type="text" class="input" required placeholder="e.g. Thihariya Car Rent" />
+              <span class="field-error" data-err="shop_name"></span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="checkbox-row">
+              <input type="checkbox" name="is_shop" value="1" />
+              List my account as a local Rental Business
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="r-gmap">Google Map Link <span class="req-star">*</span></label>
+            <input id="r-gmap" name="google_map_url" type="url" class="input" required placeholder="https://www.google.com/maps/@7.1265,80.0706,15z" />
+            <span class="field-error" data-err="google_map_url"></span>
+            <div class="field-hint" id="reg-gmap-hint">All vehicle listings you add will automatically use this shop location and cannot be changed per vehicle.</div>
+          </div>
+
+          <div class="field" style="margin-bottom:6px;">
+            <div class="latlng-head">
+              <span class="latlng-title">Map Coordinates (Latitude &amp; Longitude) <span class="req-star">*</span></span>
+              <button type="button" class="help-link-btn" id="latlng-help-btn">What's this? How to get it</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="r-lat">Latitude <span class="req-star">*</span></label>
+              <input id="r-lat" name="lat" type="number" step="0.000001" class="input" required placeholder="e.g. 7.126500" />
+              <span class="field-error" data-err="lat"></span>
+            </div>
+            <div class="field">
+              <label for="r-lng">Longitude <span class="req-star">*</span></label>
+              <input id="r-lng" name="lng" type="number" step="0.000001" class="input" required placeholder="e.g. 80.070600" />
+              <span class="field-error" data-err="lng"></span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="r-bio">Short Bio (Optional)</label>
+            <textarea id="r-bio" name="bio" class="textarea" style="min-height:74px;" placeholder="Tell renters what you offer, opening hours, or pickup point."></textarea>
+          </div>
+
+          <button type="submit" class="btn btn-yellow btn-lg btn-block" id="reg-submit">${pending ? 'Complete Sign Up' : 'Sign Up with Email'}</button>
+        </form>
+        <p style="margin:18px 0 0;font-size:13.5px;text-align:center;color:var(--muted);">
+          Already have an account? <a href="/login" data-link style="font-weight:700;text-decoration:underline;color:var(--ink);">Sign In</a>
+        </p>
+      </div>
+    </div>
+  `;
+
+  const errEl = document.getElementById('reg-error');
+
+  document.getElementById('google-unlink-btn')?.addEventListener('click', async () => {
+    state.pendingFirebaseReg = null;
+    await firebaseSignOut().catch(() => {});
+    renderRegister(root);
+  });
+
+  const googleRegBtn = document.getElementById('google-reg-btn');
+  googleRegBtn?.addEventListener('click', async () => {
+    errEl.innerHTML = '';
+    googleRegBtn.disabled = true;
+    const origHtml = googleRegBtn.innerHTML;
+    googleRegBtn.textContent = 'Connecting to Google...';
+    try {
+      const { idToken } = await googleSignInToken();
+      const res = await apiRequest('/api/auth/firebase', {
+        method: 'POST',
+        body: { idToken, mode: 'login' },
+      });
+      if (res.needsRegistration) {
+        state.pendingFirebaseReg = {
+          idToken,
+          email: res.email || '',
+          name: res.name || '',
+          picture: res.picture || '',
+        };
+        renderRegister(root);
+        return;
+      }
+      state.pendingFirebaseReg = null;
+      await refreshBootstrap();
+      renderHeader();
+      toast(`Welcome back, ${res.user.name}!`);
+      navigate(res.user.role === 'admin' ? '/admin' : '/dashboard');
+    } catch (err) {
+      const msg = err?.status ? err.message : friendlyFirebaseError(err);
+      if (err?.status === 403) {
+        await firebaseSignOut().catch(() => {});
+      }
+      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+      googleRegBtn.disabled = false;
+      googleRegBtn.innerHTML = origHtml;
+    }
+  });
+
+  const acctTypeInput = document.getElementById('r-account-type');
+  const typeHintEl = document.getElementById('reg-type-hint');
+  const gmapHintEl = document.getElementById('reg-gmap-hint');
+  const shopLabelEl = document.getElementById('r-shop-label');
+  root.querySelectorAll('[data-reg-type]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const t = btn.dataset.regType;
+      acctTypeInput.value = t;
+      root.querySelectorAll('[data-reg-type]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (t === 'house') {
+        typeHintEl.textContent = `You can list up to ${maxH} propert${maxH === 1 ? 'y' : 'ies'} for rent (house, annex, room, or commercial). Each account supports one category only.`;
+        gmapHintEl.textContent = 'Default Google Maps location for your property (you can adjust coordinates on the listing).';
+        if (shopLabelEl) shopLabelEl.innerHTML = 'Property / Owner Name <span class="req-star">*</span>';
+      } else {
+        typeHintEl.textContent = `You can list up to ${maxV} vehicle${maxV === 1 ? '' : 's'} for rent. Each account supports one category only.`;
+        gmapHintEl.textContent = 'All vehicle listings you add will automatically use this shop location and cannot be changed per vehicle.';
+        if (shopLabelEl) shopLabelEl.innerHTML = 'Rental / Business Name <span class="req-star">*</span>';
+      }
+    });
+  });
+
+  document.getElementById('latlng-help-btn')?.addEventListener('click', () => {
+    openModal({
+      title: 'How to Get Latitude & Longitude',
+      maxWidth: 480,
+      bodyHtml: `
+        <div class="help-guide">
+          <p class="help-guide-intro"><strong>Latitude</strong> and <strong>Longitude</strong> are the exact numbers that place your pin on our map.</p>
+          <h4>On Mobile (Google Maps App)</h4>
+          <ol>
+            <li>Open <strong>Google Maps</strong> and find your shop or property.</li>
+            <li><strong>Press and hold</strong> on the exact spot until a red pin drops.</li>
+            <li>Tap the coordinates shown at the top search bar (for example: <code>7.126500, 80.070600</code>) to copy them.</li>
+            <li>Paste the <strong>first number</strong> into <strong>Latitude</strong> and the <strong>second number</strong> into <strong>Longitude</strong>.</li>
+          </ol>
+          <h4>On Computer (Browser)</h4>
+          <ol>
+            <li>Open <strong>maps.google.com</strong> and zoom to your location.</li>
+            <li><strong>Right-click</strong> the exact spot.</li>
+            <li>Click the top numbers (like <code>7.1265, 80.0706</code>) to copy them automatically.</li>
+            <li>Paste the first number into <strong>Latitude</strong> and the second into <strong>Longitude</strong>.</li>
+          </ol>
+          <p class="help-guide-tip">Tip: If you paste a full Google Maps URL containing <code>@7.1265,80.0706</code> into the Google Map Link box, both fields fill in automatically.</p>
+        </div>
+      `,
+      footerHtml: `<button type="button" class="btn btn-yellow" data-modal-close>Got It</button>`,
+    });
+  });
+
+  const setFieldErr = (fieldName, msg) => {
+    const errSpan = form.querySelector(`[data-err="${fieldName}"]`);
+    const input = form.querySelector(`[name="${fieldName}"]`);
+    if (errSpan) errSpan.textContent = msg || '';
+    if (input) input.classList.toggle('is-invalid', Boolean(msg));
+  };
+
+  document.getElementById('r-gmap').addEventListener('input', (e) => {
+    const coords = extractCoordsFromMapUrl(e.target.value);
+    if (coords) {
+      document.getElementById('r-lat').value = coords.lat;
+      document.getElementById('r-lng').value = coords.lng;
+      setFieldErr('lat', '');
+      setFieldErr('lng', '');
+    }
+  });
+
+  document.getElementById('r-avatar').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    const preview = document.getElementById('reg-avatar-preview');
+    if (file && preview) {
+      const url = URL.createObjectURL(file);
+      preview.outerHTML = `<img id="reg-avatar-preview" class="avatar-preview-img" src="${url}" alt="Preview" />`;
+    }
+  });
+
+  const form = document.getElementById('register-form');
+  ['name', 'email', 'phone', 'password', 'area_id', 'shop_name', 'google_map_url', 'lat', 'lng'].forEach((fname) => {
+    const el = form.querySelector(`[name="${fname}"]`);
+    if (!el) return;
+    el.addEventListener('input', () => setFieldErr(fname, ''));
+    el.addEventListener('change', () => setFieldErr(fname, ''));
+  });
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('reg-submit');
+    errEl.innerHTML = '';
+
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    const email = String(fd.get('email') || '').trim();
+    const phone = String(fd.get('phone') || '').trim();
+    const pass = String(fd.get('password') || '');
+    const areaId = String(fd.get('area_id') || '').trim();
+    const shopName = String(fd.get('shop_name') || '').trim();
+    const gmap = String(fd.get('google_map_url') || '').trim();
+    const latRaw = String(fd.get('lat') || '').trim();
+    const lngRaw = String(fd.get('lng') || '').trim();
+    const latNum = Number(latRaw);
+    const lngNum = Number(lngRaw);
+    const isHouse = acctTypeInput.value === 'house';
+
+    const errs = {
+      name: name.length < 2 ? 'Full name is required.' : '',
+      email: !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? 'Enter a valid email address.' : '',
+      phone: phone.length < 7 ? 'Phone number is required.' : '',
+      password: !pending && pass.length < 6 ? 'Password must be at least 6 characters.' : '',
+      area_id: !areaId ? 'Please select your area.' : '',
+      shop_name: shopName.length < 2 ? (isHouse ? 'Property / owner name is required.' : 'Rental / business name is required.') : '',
+      google_map_url: !/^https?:\/\/.+/i.test(gmap) ? 'Please paste a valid Google Map link (starting with http:// or https://).' : '',
+      lat: !latRaw || !Number.isFinite(latNum) || latNum < -90 || latNum > 90 ? 'Valid latitude is required (e.g. 7.126500).' : '',
+      lng: !lngRaw || !Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180 ? 'Valid longitude is required (e.g. 80.070600).' : '',
+    };
+
+    let firstInvalid = null;
+    for (const [k, msg] of Object.entries(errs)) {
+      setFieldErr(k, msg);
+      if (msg && !firstInvalid) firstInvalid = form.querySelector(`[name="${k}"]`);
+    }
+    if (firstInvalid) {
+      errEl.innerHTML = `<div class="alert alert-error">Please fill in all required fields highlighted in red.</div>`;
+      firstInvalid.focus();
+      firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Creating account...';
+    const resetLabel = pending ? 'Complete Sign Up' : 'Sign Up with Email';
+    try {
+      let idToken = pending?.idToken || '';
+      let useServerFallback = false;
+      if (!idToken) {
+        if (isFirebaseConfigured()) {
+          try {
+            const out = await emailSignUpToken(email, pass);
+            idToken = out.idToken;
+          } catch (fbErr) {
+            if (FIREBASE_SIGNUP_FALLBACK_CODES.has(fbErr?.code)) {
+              useServerFallback = true;
+            } else {
+              throw fbErr;
+            }
+          }
+        } else {
+          useServerFallback = true;
+        }
+      }
+
+      let res;
+      if (useServerFallback) {
+        res = await apiRequest('/api/auth/register', { method: 'POST', body: fd });
+      } else {
+        fd.delete('password');
+        fd.set('idToken', idToken);
+        fd.set('mode', 'register');
+        res = await apiRequest('/api/auth/firebase', { method: 'POST', body: fd });
+      }
+
+      state.pendingFirebaseReg = null;
+      await firebaseSignOut().catch(() => {});
+
+      if (res.pendingApproval) {
+        toast('Account submitted for admin approval.');
+        root.innerHTML = `
+          <div class="container">
+            <div class="auth-wrap" style="max-width:520px;text-align:center;">
+              <span class="badge badge-yellow" style="margin-bottom:14px;">Pending Approval</span>
+              <h1>Account Submitted</h1>
+              <p class="auth-sub" style="margin-top:10px;">
+                ${escapeHtml(res.message || 'Your account has been created and is waiting for admin approval.')}
+              </p>
+              <p style="font-size:13.5px;color:var(--muted);margin:0 0 22px;">
+                Once approved by the administrator, you can sign in and start uploading your listings.
+              </p>
+              <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+                <a href="/login" data-link class="btn btn-yellow">Go to Sign In</a>
+                <a href="/" data-link class="btn btn-outline">Back Home</a>
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+      await refreshBootstrap();
+      renderHeader();
+      toast('Account created! You can now upload listings.');
+      navigate('/dashboard?tab=new');
+    } catch (err) {
+      let msg = err?.status ? err.message : friendlyFirebaseError(err);
+      if (err?.status === 401 && pending) {
+        state.pendingFirebaseReg = null;
+        msg = 'Your Google sign-in session expired. Please click Continue with Google again.';
+      }
+      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+      btn.disabled = false;
+      btn.textContent = resetLabel;
+    }
+  });
+}
