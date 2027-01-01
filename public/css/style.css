@@ -5720,8 +5720,12 @@ table.data-table tr:last-child td {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  text-align: center;
   gap: 10px;
-  padding: 36px 16px;
+  width: 100%;
+  flex: 1 0 100%;
+  margin: 0 auto;
+  padding: 40px 16px;
   color: var(--muted);
   font-size: 13.5px;
   font-weight: 600;
@@ -5729,6 +5733,9 @@ table.data-table tr:last-child td {
 }
 
 .spinner-wrap.is-inline {
+  width: auto;
+  flex: 0 0 auto;
+  margin: 0;
   flex-direction: row;
   padding: 0;
   gap: 8px;
@@ -5737,6 +5744,12 @@ table.data-table tr:last-child td {
 #app-root>.spinner-wrap,
 #app-root>.container>.spinner-wrap {
   min-height: 55vh;
+}
+
+#home-shops-grid>.spinner-wrap,
+#home-featured-grid>.spinner-wrap,
+#home-new-grid>.spinner-wrap {
+  min-height: 180px;
 }
 
 #browse-results-grid>.spinner-wrap {
@@ -7236,16 +7249,22 @@ select,
     position: relative;
     flex: 1;
     min-height: 200px;
-    background-color: #0a0a0a;
+    background-color: #000000;
     background-image: var(--hero-mobile-bg, url('/images/hero-mobile-banner.jpg?v=14')) !important;
-    background-size: cover;
+    background-size: contain;
     background-repeat: no-repeat;
-    background-position: center center;
+    background-position: center 46%;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 0;
     overflow: hidden;
+  }
+
+  .hero-photo-box.has-custom-bg {
+    background-color: #0a0a0a;
+    background-size: cover;
+    background-position: center center;
   }
 
   .hero-photo-box::before {
