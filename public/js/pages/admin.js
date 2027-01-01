@@ -1486,6 +1486,7 @@ export async function renderAdmin(root, params) {
     banners = res.banners || [];
 
     const slotLabel = (slot) => {
+      if (slot === 'hero-side') return 'Hero Right (Swipe)';
       if (slot === 'after-hero') return 'After Hero';
       if (slot === 'after-featured-shops') return 'After Featured Rentals';
       if (slot === 'after-featured-listings') return 'After Featured Listings';
@@ -1497,7 +1498,7 @@ export async function renderAdmin(root, params) {
         <div class="adm-card-head">
           <div>
             <h2>Home Ad Banners (${banners.length})</h2>
-            <p class="adm-card-sub">Manage promotional slots displayed across the Home page.</p>
+            <p class="adm-card-sub">Hero: 5 slots on PC (2 Hero Right + 3 After Hero) — extras auto-swipe the right-most 3 slots on PC and 3/page on mobile. After Featured Vehicles: 3 in 1 row on PC (extras auto-swipe) and 2/page on mobile.</p>
           </div>
           <button type="button" class="btn btn-yellow btn-sm" id="add-banner-btn">+ Add Banner</button>
         </div>
@@ -1903,6 +1904,7 @@ export async function renderAdmin(root, params) {
             <div class="field">
               <label>Slot</label>
               <select name="slot" class="select">
+                <option value="hero-side" ${b.slot === 'hero-side' ? 'selected' : ''}>Hero Right (Swipe)</option>
                 <option value="after-hero" ${b.slot === 'after-hero' ? 'selected' : ''}>After Hero</option>
                 <option value="after-featured-shops" ${b.slot === 'after-featured-shops' ? 'selected' : ''}>After Featured Rentals</option>
                 <option value="after-featured-listings" ${b.slot === 'after-featured-listings' ? 'selected' : ''}>After Featured Listings</option>

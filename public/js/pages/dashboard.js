@@ -51,38 +51,65 @@ export async function renderDashboard(root, params) {
 
   function quotaBlock() {
     const acctType = getAcctType();
+    const isAdmin = state.user.role === 'admin';
     const showV = acctType === 'vehicle' || acctType === 'both';
     const showH = acctType === 'house' || acctType === 'both';
-    const twoCol = !(showV && showH);
-    const vPct = Math.min(100, Math.round((usage.vehicles / Math.max(1, limits.maxVehicles)) * 100));
-    const hPct = Math.min(100, Math.round((usage.houses / Math.max(1, limits.maxHouses)) * 100));
-    const vMaxLabel = state.user.role === 'admin' ? 'Unlimited' : limits.maxVehicles;
-    const hMaxLabel = state.user.role === 'admin' ? 'Unlimited' : limits.maxHouses;
+    const C = 150.8; // 2 * Math.PI * 24
+
+    const ring = ({ label, sub = '', num, denom = '', pct = 0, full = false, tone = 'yellow' }) => {
+      const clamped = Math.max(0, Math.min(100, pct));
+      const offset = (C * (1 - clamped / 100)).toFixed(2);
+      return `
+        <div class="dash-qr-item">
+          <div class="dash-qr-ring${full ? ' is-full' : tone === 'dark' ? ' is-dark' : ''}">
+            <svg viewBox="0 0 58 58" aria-hidden="true">
+              <circle class="dash-qr-track" cx="29" cy="29" r="24" />
+              <circle class="dash-qr-fill" cx="29" cy="29" r="24" stroke-dasharray="${C}" stroke-dashoffset="${offset}" />
+            </svg>
+            <span class="dash-qr-val">${num}${denom ? `<small>/${denom}</small>` : ''}</span>
+          </div>
+          <span class="dash-qr-label">${label}</span>
+          ${sub ? `<span class="dash-qr-sub">${sub}</span>` : ''}
+        </div>
+      `;
+    };
+
+    const vPct = isAdmin ? 100 : Math.round((usage.vehicles / Math.max(1, limits.maxVehicles)) * 100);
+    const hPct = isAdmin ? 100 : Math.round((usage.houses / Math.max(1, limits.maxHouses)) * 100);
+    const vFull = !isAdmin && usage.vehicles >= limits.maxVehicles;
+    const hFull = !isAdmin && usage.houses >= limits.maxHouses;
+
     return `
-      <div class="quota-grid dash-quota-grid${twoCol ? ' two-cols' : ''}">
+      <div class="dash-quota-rings" role="status" aria-label="Listing limits">
         ${
           showV
-            ? `<div class="quota-box">
-                 <div class="quota-label">Vehicles</div>
-                 <div class="quota-num">${usage.vehicles} / ${vMaxLabel}</div>
-                 <div class="quota-bar"><div class="quota-bar-fill ${usage.vehicles >= limits.maxVehicles ? 'full' : ''}" style="width:${state.user.role === 'admin' ? 10 : vPct}%"></div></div>
-               </div>`
+            ? ring({
+                label: 'Vehicles',
+                num: usage.vehicles,
+                denom: isAdmin ? '∞' : limits.maxVehicles,
+                pct: vPct,
+                full: vFull,
+              })
             : ''
         }
         ${
           showH
-            ? `<div class="quota-box">
-                 <div class="quota-label">Properties</div>
-                 <div class="quota-num">${usage.houses} / ${hMaxLabel}</div>
-                 <div class="quota-bar"><div class="quota-bar-fill ${usage.houses >= limits.maxHouses ? 'full' : ''}" style="width:${state.user.role === 'admin' ? 10 : hPct}%"></div></div>
-               </div>`
+            ? ring({
+                label: 'Properties',
+                num: usage.houses,
+                denom: isAdmin ? '∞' : limits.maxHouses,
+                pct: hPct,
+                full: hFull,
+              })
             : ''
         }
-        <div class="quota-box">
-          <div class="quota-label">Max Photos</div>
-          <div class="quota-num">${limits.maxImages}</div>
-          <div class="field-hint dash-quota-hint" style="margin-top:4px;">Per listing (admin limit)</div>
-        </div>
+        ${ring({
+          label: 'Max Photos',
+          sub: 'Per listing',
+          num: limits.maxImages,
+          pct: 100,
+          tone: 'dark',
+        })}
       </div>
     `;
   }
@@ -517,15 +544,60 @@ export async function renderDashboard(root, params) {
     `;
   }
 
+  function ownerTabsListHtml() {
+    return `
+      <nav class="dash-logo-tabs" aria-label="Account tabs">
+        <button type="button" data-dtab="listings">My Listings</button>
+        <button type="button" data-dtab="new">${editingListing ? 'Edit Listing' : 'Add Listing'}</button>
+        <button type="button" data-dtab="profile">Edit Profile</button>
+        ${state.user.role === 'admin' ? `<a href="/admin" data-link class="dash-lt-admin">Admin Panel</a>` : ''}
+      </nav>
+    `;
+  }
+
+  function bindDashTabs(scope) {
+    scope.querySelectorAll('[data-dtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.dtab;
+        if (activeTab !== 'new') editingListing = null;
+        draw();
+      });
+    });
+  }
+
   function draw() {
-    const content =
-      activeTab === 'public'
-        ? `<div id="dash-public-root"></div>`
-        : activeTab === 'new'
-        ? renderListingFormTab()
-        : activeTab === 'profile'
-        ? renderProfileTab()
-        : renderListingsTab();
+    const isPublic = activeTab === 'public';
+    const content = isPublic
+      ? `<div id="dash-public-root"></div>`
+      : activeTab === 'new'
+      ? renderListingFormTab()
+      : activeTab === 'profile'
+      ? renderProfileTab()
+      : renderListingsTab();
+
+    const subNavHtml = isPublic
+      ? ''
+      : `
+        <nav class="dash-subnav" aria-label="Account tabs">
+          <button type="button" data-dtab="public">
+            <span class="dash-lbl-full">Public Page</span>
+            <span class="dash-lbl-short">Public</span>
+          </button>
+          <button type="button" data-dtab="listings" class="${activeTab === 'listings' ? 'active' : ''}">
+            <span class="dash-lbl-full">My Listings</span>
+            <span class="dash-lbl-short">Listings</span>
+          </button>
+          <button type="button" data-dtab="new" class="${activeTab === 'new' ? 'active' : ''}">
+            <span class="dash-lbl-full">${editingListing ? 'Edit Listing' : 'Add Listing'}</span>
+            <span class="dash-lbl-short">${editingListing ? 'Edit' : 'Add'}</span>
+          </button>
+          <button type="button" data-dtab="profile" class="${activeTab === 'profile' ? 'active' : ''}">
+            <span class="dash-lbl-full">Edit Profile</span>
+            <span class="dash-lbl-short">Profile</span>
+          </button>
+          ${state.user.role === 'admin' ? `<a href="/admin" data-link class="dash-admin-link">Admin Panel</a>` : ''}
+        </nav>
+      `;
 
     root.innerHTML = `
       <div class="page-banner dash-banner">
@@ -537,41 +609,26 @@ export async function renderDashboard(root, params) {
 
       <section class="section dash-section">
         <div class="container">
-          ${quotaBlock()}
-          <div class="dashboard-layout">
-            <div class="dash-main">${content}</div>
-            <aside class="side-nav dash-nav" aria-label="Account navigation">
-              <button type="button" data-dtab="public" class="dash-tab-public ${activeTab === 'public' ? 'active' : ''}">
-                <span class="dash-tab-public-label">Public Page</span>
-                <span class="dash-tab-public-sub">My Profile View</span>
-              </button>
-              <div class="dash-tab-stack">
-                <button type="button" data-dtab="listings" class="${activeTab === 'listings' ? 'active' : ''}">My Listings <span class="nav-count">${myListings.length}</span></button>
-                <button type="button" data-dtab="new" class="${activeTab === 'new' ? 'active' : ''}">${editingListing ? 'Edit Listing' : 'Add Listing'}</button>
-                <button type="button" data-dtab="profile" class="${activeTab === 'profile' ? 'active' : ''}">Edit Profile</button>
-              </div>
-              ${state.user.role === 'admin' ? `<a href="/admin" data-link class="dash-admin-link">Admin Panel</a>` : ''}
-            </aside>
-          </div>
+          ${subNavHtml}
+          ${isPublic ? '' : quotaBlock()}
+          <div class="dash-main">${content}</div>
         </div>
       </section>
     `;
 
-    root.querySelectorAll('[data-dtab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeTab = btn.dataset.dtab;
-        if (activeTab !== 'new') editingListing = null;
-        draw();
-      });
-    });
+    bindDashTabs(root);
 
-    if (activeTab === 'public') {
+    if (isPublic) {
       const mountEl = document.getElementById('dash-public-root');
       renderUserProfileView(mountEl, state.user.id, {
         embedded: true,
         cachedData: publicData,
+        afterAvatarHtml: ownerTabsListHtml(),
         onLoaded: (d) => {
           publicData = d;
+        },
+        onMounted: (scope) => {
+          bindDashTabs(scope);
         },
       });
     }

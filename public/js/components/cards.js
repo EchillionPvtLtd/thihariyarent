@@ -104,9 +104,14 @@ export function renderAdBanner(banner) {
   }
 
   const slotNum = String(banner.sort_order || 1).padStart(2, '0');
-  const kicker = banner.slot === 'after-hero' ? `AD SLOT ${slotNum}` : `SPONSOR ${slotNum}`;
+  const isHeroSide = banner.slot === 'hero-side';
+  const kicker = isHeroSide
+    ? `HERO AD ${slotNum}`
+    : banner.slot === 'after-hero'
+      ? `AD SLOT ${slotNum}`
+      : `SPONSOR ${slotNum}`;
   return `
-    <a ${attrs} class="ad-banner ad-sponsor ad-${escapeHtml(banner.theme || 'dark')}">
+    <a ${attrs} class="ad-banner ad-sponsor${isHeroSide ? ' ad-banner-side' : ''} ad-${escapeHtml(banner.theme || 'dark')}">
       <span class="ad-num" aria-hidden="true">${slotNum}</span>
       <div class="ad-copy">
         <span class="ad-kicker">${kicker}</span>

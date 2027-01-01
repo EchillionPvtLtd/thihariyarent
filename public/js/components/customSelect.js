@@ -1,4 +1,4 @@
-import { escapeHtml } from '../api.js';
+import { escapeHtml, isPhoneView } from '../api.js';
 
 let initialized = false;
 let activeSelect = null;
@@ -10,7 +10,7 @@ let listEl = null;
 let inlineMenuEl = null;
 
 function isMobileSelect() {
-  return window.innerWidth <= 980;
+  return isPhoneView();
 }
 
 function getSelectLabel(sel) {
@@ -128,6 +128,9 @@ function openSheet(sel) {
 }
 
 function closeInline() {
+  if (activeInlineSelect) {
+    activeInlineSelect.classList.remove('cs-is-open-down', 'cs-is-open-up');
+  }
   activeInlineSelect = null;
   if (inlineMenuEl) {
     inlineMenuEl.classList.remove('open');
@@ -172,20 +175,28 @@ function openInline(sel) {
   inlineMenuEl = menu;
 
   const rect = sel.getBoundingClientRect();
-  const maxH = 220;
+  const cs = getComputedStyle(sel);
+  const bwRaw = parseFloat(cs.borderLeftWidth);
+  const borderW = Number.isFinite(bwRaw) && bwRaw >= 1 ? Math.min(2, bwRaw) : 1;
+  const maxH = isMobileSelect() ? 220 : 280;
   const spaceBelow = window.innerHeight - rect.bottom - 10;
   const spaceAbove = rect.top - 10;
-  const openUp = spaceBelow < 140 && spaceAbove > spaceBelow;
+  const openUp = spaceBelow < 150 && spaceAbove > spaceBelow;
   const allowedH = Math.max(96, Math.min(maxH, openUp ? spaceAbove : spaceBelow));
 
-  menu.style.width = `${Math.round(rect.width)}px`;
-  menu.style.left = `${Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8)))}px`;
+  menu.classList.toggle('is-up', openUp);
+  menu.classList.toggle('is-down', !openUp);
+  sel.classList.add(openUp ? 'cs-is-open-up' : 'cs-is-open-down');
+
+  menu.style.borderWidth = `${borderW}px`;
+  menu.style.width = `${rect.width}px`;
+  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`;
   menu.style.maxHeight = `${Math.round(allowedH)}px`;
   if (openUp) {
-    menu.style.bottom = `${Math.round(window.innerHeight - rect.top + 2)}px`;
+    menu.style.bottom = `${window.innerHeight - rect.top - borderW}px`;
     menu.style.top = 'auto';
   } else {
-    menu.style.top = `${Math.round(rect.bottom + 2)}px`;
+    menu.style.top = `${rect.bottom - borderW}px`;
     menu.style.bottom = 'auto';
   }
 
@@ -222,12 +233,11 @@ export function initCustomSelect() {
   initialized = true;
 
   const handleSelect = (e, fromClick) => {
-    if (!isMobileSelect()) return;
     const sel = e.target?.closest?.('select');
     if (!sel || sel.disabled || sel.multiple) return;
     e.preventDefault();
     e.stopPropagation();
-    if (sel.closest('.filter-sidebar')) {
+    if (!isMobileSelect() || sel.closest('.filter-sidebar')) {
       if (!fromClick) openInline(sel);
       else if (!inlineMenuEl) openInline(sel);
     } else {
@@ -246,11 +256,21 @@ export function initCustomSelect() {
   }, { capture: true, passive: false });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' || e.key === 'Tab') {
       if (inlineMenuEl) closeInline();
-      if (sheetEl?.classList.contains('open')) closeSheet();
+      if (e.key === 'Escape' && sheetEl?.classList.contains('open')) closeSheet();
     }
   });
+
+  window.addEventListener(
+    'scroll',
+    (e) => {
+      if (!inlineMenuEl) return;
+      if (e.target?.closest?.('.cs-inline-menu')) return;
+      closeInline();
+    },
+    { capture: true, passive: true }
+  );
 
   window.addEventListener('resize', closeInline, { passive: true });
   window.addEventListener('popstate', () => {

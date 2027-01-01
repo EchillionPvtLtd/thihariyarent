@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, cleanPhoneHref, toast, icon } from '../api.js';
+import { apiRequest, escapeHtml, cleanPhoneHref, toast, icon, isPhoneView } from '../api.js';
 import { state } from '../state.js';
 import { renderBannerSocial } from '../components/header.js';
 
@@ -19,10 +19,11 @@ const HW_DESIGNS = {
       'C 800 398, 800 412, 640 424 ' +
       'C 320 448, 90 418, 120 492 ' +
       'C 138 524, 175 528, 200 532 ' +
-      'C 200 604, 340 618, 495 622 ' +
-      'C 538 623, 538 672, 496 672 ' +
-      'C 454 672, 456 623, 515 626 ' +
-      'C 680 634, 910 612, 882 694 ' +
+      'C 200 612, 340 644, 520 638 ' +
+      'C 665 632, 745 588, 728 518 ' +
+      'C 712 456, 616 446, 568 498 ' +
+      'C 524 546, 528 626, 636 648 ' +
+      'C 752 672, 916 618, 882 694 ' +
       'C 864 726, 826 730, 800 734 ' +
       'C 800 806, 800 820, 640 832 ' +
       'C 320 856, 90 826, 120 900 ' +
@@ -54,10 +55,11 @@ const HW_DESIGNS = {
       'C 324 330, 324 342, 230 350 ' +
       'C 110 360, 22 346, 34 412 ' +
       'C 42 436, 54 440, 66 444 ' +
-      'C 66 504, 134 514, 194 516 ' +
-      'C 222 517, 222 558, 194 558 ' +
-      'C 166 558, 168 518, 210 522 ' +
-      'C 280 528, 368 518, 356 588 ' +
+      'C 66 516, 130 562, 206 558 ' +
+      'C 262 555, 290 520, 272 496 ' +
+      'C 254 474, 210 480, 198 510 ' +
+      'C 186 540, 224 568, 286 566 ' +
+      'C 334 564, 368 548, 356 588 ' +
       'C 348 612, 336 616, 324 620 ' +
       'C 324 680, 324 692, 230 700 ' +
       'C 110 710, 22 696, 34 762 ' +
@@ -108,7 +110,7 @@ function initHowItWorksRoad() {
   let lastMode = '';
 
   function applyDesign() {
-    const isMob = window.innerWidth <= 720;
+    const isMob = isPhoneView();
     const mode = isMob ? 'mobile' : 'desktop';
     const spec = HW_DESIGNS[mode];
 
@@ -229,8 +231,9 @@ function initHowItWorksRoad() {
       return;
     }
     const diff = targetPct - currentPct;
+    const ease = isPhoneView() ? 0.14 : 0.2;
     if (Math.abs(diff) > 0.0007) {
-      currentPct += diff * 0.14;
+      currentPct += diff * ease;
       renderFrame(currentPct);
       rafId = requestAnimationFrame(tick);
     } else {
@@ -242,8 +245,15 @@ function initHowItWorksRoad() {
 
   function computeTarget() {
     const sr = stage.getBoundingClientRect();
-    const triggerY = window.innerHeight * 0.72;
-    const raw = (triggerY - sr.top) / Math.max(1, sr.height - 20);
+    let raw;
+    if (!isPhoneView()) {
+      const startTop = window.innerHeight * 0.76;
+      const endTop = window.innerHeight - 96 - sr.height;
+      raw = (startTop - sr.top) / Math.max(1, startTop - endTop);
+    } else {
+      const triggerY = window.innerHeight * 0.72;
+      raw = (triggerY - sr.top) / Math.max(1, sr.height - 20);
+    }
     targetPct = Math.max(0, Math.min(1, raw));
     if (!rafId && !reduceMotion) {
       rafId = requestAnimationFrame(tick);
@@ -252,7 +262,7 @@ function initHowItWorksRoad() {
 
   const onScroll = () => computeTarget();
   const onResize = () => {
-    const nextMode = window.innerWidth <= 720 ? 'mobile' : 'desktop';
+    const nextMode = isPhoneView() ? 'mobile' : 'desktop';
     if (nextMode !== lastMode) applyDesign();
     else computeTarget();
   };
@@ -260,8 +270,41 @@ function initHowItWorksRoad() {
   function cleanup() {
     alive = false;
     if (rafId) cancelAnimationFrame(rafId);
+    if (hsObs) hsObs.disconnect();
     window.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', onResize);
+  }
+
+  let hsObs = null;
+  const hsStage = document.querySelector('.hw-hs-stage');
+  if (hsStage) {
+    hsStage.addEventListener('animationend', (e) => {
+      if (e.animationName === 'hsArmLeftIn') {
+        hsStage.classList.remove('is-inview');
+        hsStage.classList.add('is-settled');
+      }
+    });
+    if (reduceMotion) {
+      hsStage.classList.add('is-settled');
+    } else if ('IntersectionObserver' in window) {
+      hsObs = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              hsStage.classList.remove('is-settled', 'is-inview');
+              void hsStage.offsetWidth;
+              hsStage.classList.add('is-inview');
+            } else if (entry.boundingClientRect.top > window.innerHeight * 0.5) {
+              hsStage.classList.remove('is-settled', 'is-inview');
+            }
+          });
+        },
+        { threshold: 0.35 }
+      );
+      hsObs.observe(hsStage);
+    } else {
+      hsStage.classList.add('is-settled');
+    }
   }
 
   window.addEventListener('scroll', onScroll, { passive: true });
@@ -408,14 +451,39 @@ export function renderAbout(root) {
     <section class="hw-hs-band">
       <div class="container">
         <div class="hw-hs-wrap">
-          <div class="hw-hs-stage">
-            <img src="/images/handshake-cta.jpg?v=1" alt="Start your free account and explore listings" class="hw-hs-img" />
-            <a href="/register" data-link class="hw-hs-overlay is-left">
-              <span>Start Free Account</span>
-            </a>
-            <a href="/listings" data-link class="hw-hs-overlay is-right">
-              <span>Explore Listings</span>
-            </a>
+          <div class="hw-hs-stage" id="hw-hs-stage">
+            <div class="hs-ground-shadow" aria-hidden="true"></div>
+            <div class="hs-layer hs-hands" aria-hidden="true">
+              <img src="/images/hs-hands.png?v=1" alt="" class="hs-img" />
+            </div>
+            <div class="hs-layer hs-left">
+              <img src="/images/hs-open-left.png?v=2" alt="" class="hs-open-img" aria-hidden="true" />
+              <img src="/images/hs-left-arm.png?v=1" alt="Start your free account" class="hs-img" />
+              <a href="/register" data-link class="hw-hs-overlay is-left">
+                <span>Start Free Account</span>
+              </a>
+            </div>
+            <div class="hs-layer hs-right">
+              <img src="/images/hs-open-right.png?v=2" alt="" class="hs-open-img" aria-hidden="true" />
+              <img src="/images/hs-right-arm.png?v=1" alt="Explore listings" class="hs-img" />
+              <a href="/listings" data-link class="hw-hs-overlay is-right">
+                <span>Explore Listings</span>
+              </a>
+            </div>
+            <svg class="hs-burst" viewBox="0 0 1344 375" aria-hidden="true">
+              <g stroke="#0a0a0a" stroke-width="5" stroke-linecap="square">
+                <line x1="636" y1="36" x2="624" y2="10" />
+                <line x1="672" y1="26" x2="672" y2="0" />
+                <line x1="708" y1="36" x2="720" y2="10" />
+                <line x1="640" y1="330" x2="628" y2="354" />
+                <line x1="672" y1="340" x2="672" y2="366" />
+                <line x1="704" y1="330" x2="716" y2="354" />
+              </g>
+              <g stroke="#facc15" stroke-width="4" stroke-linecap="square">
+                <line x1="612" y1="54" x2="594" y2="34" />
+                <line x1="732" y1="54" x2="750" y2="34" />
+              </g>
+            </svg>
           </div>
           <div class="hw-hs-mobile-btns">
             <a href="/register" data-link class="hw-hs-mbtn is-dark">Start Free Account</a>

@@ -1,3 +1,4 @@
+import { PHONE_MEDIA } from './api.js';
 import { refreshBootstrap, setRouter, interceptLinks } from './state.js';
 import { renderHeader, renderFooter } from './components/header.js';
 import { initCustomSelect } from './components/customSelect.js';
@@ -90,7 +91,10 @@ window.addEventListener('popstate', route);
 
 // Block long-press context menu and image drag popups on mobile/touch devices
 const isMobileTouch = () =>
-  window.matchMedia('(max-width: 980px), (pointer: coarse)').matches;
+  window.matchMedia(`${PHONE_MEDIA}, (pointer: coarse)`).matches;
+window.matchMedia(PHONE_MEDIA).addEventListener?.('change', () => {
+  renderHeader();
+});
 const isEditableTarget = (el) =>
   Boolean(el && el.closest && el.closest('input, textarea, select, [contenteditable="true"]'));
 

@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, formatPrice, formatUnit, spinnerHtml } from '../api.js';
+import { apiRequest, escapeHtml, formatPrice, formatUnit, spinnerHtml, isPhoneView } from '../api.js';
 import { state } from '../state.js';
 import { createPinIcon, buildPinPopupHtml, addTileLayer, renderPinSvg } from '../components/mapHelper.js';
 import { renderBannerSocial } from '../components/header.js';
@@ -74,7 +74,7 @@ export async function renderMapPage(root, params) {
     return;
   }
 
-  const isMobileMap = () => window.innerWidth <= 720;
+  const isMobileMap = () => isPhoneView();
   const mapSidebar = document.getElementById('map-sidebar');
   const mapBackdrop = document.getElementById('map-backdrop');
   const sheetEl = document.getElementById('map-sheet');
@@ -204,7 +204,7 @@ export async function renderMapPage(root, params) {
     activePinId = pinId;
     setActiveMarkerVisual(pinId);
 
-    if (fromList && window.innerWidth <= 980) {
+    if (fromList && isPhoneView()) {
       closeMapList();
     }
 

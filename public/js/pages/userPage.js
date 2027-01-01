@@ -8,7 +8,7 @@ export async function renderUserPage(root, userId) {
 export async function renderUserProfileView(
   root,
   userId,
-  { embedded = false, cachedData = null, onLoaded = null } = {}
+  { embedded = false, cachedData = null, onLoaded = null, afterAvatarHtml = '', onMounted = null } = {}
 ) {
   if (!root) return;
   let data = cachedData;
@@ -60,8 +60,7 @@ export async function renderUserProfileView(
   function draw() {
     const shown =
       activeTab === 'all' ? visibleListings : visibleListings.filter((l) => l.category === activeTab);
-    const inner = `
-          <div class="shop-profile-header">
+    const avatarBlock = `
             <div class="up-avatar-wrap">
               ${
                 u.avatar_url
@@ -71,7 +70,14 @@ export async function renderUserProfileView(
               <button type="button" id="share-profile-btn" class="up-share-btn" aria-label="Share profile" title="Share profile">
                 ${icon.shareCurve}
               </button>
-            </div>
+            </div>`;
+    const inner = `
+          <div class="shop-profile-header${afterAvatarHtml ? ' has-owner-tabs' : ''}">
+            ${
+              afterAvatarHtml
+                ? `<div class="up-logo-tabs-row">${avatarBlock}${afterAvatarHtml}</div>`
+                : avatarBlock
+            }
             <div class="shop-profile-info">
               <div class="up-title-row">
                 <h1>${escapeHtml(displayName)}${u.is_verified ? icon.verifiedTick : ''}</h1>
@@ -169,6 +175,7 @@ export async function renderUserProfileView(
         filename: `thihariyarent-shop-${u.id}`,
       });
     });
+    if (onMounted) onMounted(root);
   }
 
   draw();

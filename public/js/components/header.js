@@ -1,4 +1,4 @@
-import { escapeHtml, initials, apiRequest, toast, icon } from '../api.js';
+import { escapeHtml, initials, apiRequest, toast, icon, isPhoneView } from '../api.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { firebaseSignOut } from '../firebaseClient.js';
 
@@ -10,7 +10,7 @@ function updateWaFloatPosition() {
   const scrollNav = document.getElementById('mobile-scroll-nav');
   const footer = document.getElementById('site-footer');
   if (!footer) return;
-  const isMobile = window.innerWidth <= 720;
+  const isMobile = isPhoneView();
   const navH = isMobile ? 60 : 0;
   const rect = footer.getBoundingClientRect();
   const overlap = Math.max(0, window.innerHeight - navH - rect.top);
@@ -164,7 +164,12 @@ export function renderHeader() {
       </span>
     </a>
     <a href="/map" data-link class="bnav-item ${isActive('/map')}">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6.75V15m6-6v8.25m.503 3.498 4.875-2.437c.381-.19.622-.58.622-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934c-.317.159-.69.159-1.006 0L9.503 3.252a1.125 1.125 0 0 0-1.006 0L3.622 5.689C3.24 5.88 3 6.27 3 6.695V19.18c0 .836.88 1.38 1.628 1.006l3.869-1.934c.317-.159.69-.159 1.006 0l4.994 2.497c.317.158.69.158 1.006 0Z"/></svg>
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 1.8c-3.15 0-5.7 2.48-5.7 5.55 0 4.05 4.85 8.2 5.13 8.44.32.28.82.28 1.14 0 .28-.24 5.13-4.39 5.13-8.44 0-3.07-2.55-5.55-5.7-5.55Zm0 7.75a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5Z" fill="currentColor"/>
+        <ellipse cx="12" cy="17.5" rx="3.1" ry="1.05" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M6.4 15.1 3.4 16.1 2 21.4l6.5-1.7 7 1.9 6.5-1.9-1.4-5.2-3-.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M8.5 19.7v-2.8M15.5 21.6v-2.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" opacity="0.65"/>
+      </svg>
       <span>Map</span>
     </a>
     <a href="${acctHref}" data-link class="bnav-item ${acctActive}">
@@ -226,7 +231,7 @@ export function renderHeader() {
           .join('')}
       </nav>
 
-      <a href="${postHref}" data-link class="btn btn-yellow btn-block drawer-post-btn">POST LISTING</a>
+      <a href="${postHref}" data-link class="btn btn-dark btn-block drawer-post-btn">POST LISTING</a>
 
       <div class="drawer-account">
         ${mobileAuthHtml}

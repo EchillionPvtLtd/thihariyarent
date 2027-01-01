@@ -189,7 +189,7 @@ async function initSchema(db) {
 
     CREATE TABLE IF NOT EXISTS ad_banners (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      slot TEXT NOT NULL CHECK(slot IN ('after-hero', 'after-featured-shops', 'after-featured-listings')),
+      slot TEXT NOT NULL CHECK(slot IN ('hero-side', 'after-hero', 'after-featured-shops', 'after-featured-listings')),
       title TEXT NOT NULL,
       subtitle TEXT DEFAULT '',
       cta_text TEXT DEFAULT '',
@@ -236,6 +236,30 @@ async function initSchema(db) {
   await db.run(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid != ''"
   );
+
+  // Migrate ad_banners CHECK constraint if 'hero-side' is missing
+  const adMeta = await db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ad_banners'");
+  if (adMeta?.sql && !adMeta.sql.includes("'hero-side'")) {
+    await db.exec(`
+      CREATE TABLE ad_banners_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slot TEXT NOT NULL CHECK(slot IN ('hero-side', 'after-hero', 'after-featured-shops', 'after-featured-listings')),
+        title TEXT NOT NULL,
+        subtitle TEXT DEFAULT '',
+        cta_text TEXT DEFAULT '',
+        link_url TEXT DEFAULT '',
+        image_url TEXT DEFAULT '',
+        theme TEXT DEFAULT 'dark' CHECK(theme IN ('dark', 'yellow', 'light')),
+        is_active INTEGER DEFAULT 1,
+        sort_order INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      INSERT INTO ad_banners_new (id, slot, title, subtitle, cta_text, link_url, image_url, theme, is_active, sort_order, created_at)
+      SELECT id, slot, title, subtitle, cta_text, link_url, image_url, theme, is_active, sort_order, created_at FROM ad_banners;
+      DROP TABLE ad_banners;
+      ALTER TABLE ad_banners_new RENAME TO ad_banners;
+    `);
+  }
 }
 
 async function getSettings(db) {

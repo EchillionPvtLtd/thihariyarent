@@ -1936,7 +1936,7 @@ app.post('/api/admin/banners', requireAdmin, (req, res) => {
   uploadBannerImage.single('image')(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     try {
-      const slot = ['after-hero', 'after-featured-shops', 'after-featured-listings'].includes(
+      const slot = ['hero-side', 'after-hero', 'after-featured-shops', 'after-featured-listings'].includes(
         req.body.slot
       )
         ? req.body.slot
@@ -1983,7 +1983,7 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
   uploadBannerImage.single('image')(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     try {
-      const slot = ['after-hero', 'after-featured-shops', 'after-featured-listings'].includes(
+      const slot = ['hero-side', 'after-hero', 'after-featured-shops', 'after-featured-listings'].includes(
         req.body.slot
       )
         ? req.body.slot

@@ -135,6 +135,12 @@ export function closeModal() {
   if (root) root.innerHTML = '';
 }
 
+export const PHONE_MEDIA = '(max-width: 720px), (max-width: 1080px) and (orientation: portrait)';
+
+export function isPhoneView() {
+  return typeof window !== 'undefined' && window.matchMedia(PHONE_MEDIA).matches;
+}
+
 const CONFIRM_ICONS = {
   trash: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>`,
   warning: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>`,
