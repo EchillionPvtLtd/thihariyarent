@@ -79,10 +79,15 @@ export function renderAdBanner(banner) {
     ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"`
     : `href="${escapeHtml(href)}" data-link`;
 
-  if (banner.image_url) {
+  const desktopImg = banner.image_url || '';
+  const mobileImg = banner.mobile_image_url || '';
+  if (desktopImg || mobileImg) {
     return `
       <a ${attrs} class="ad-banner ad-banner-img-wrap" title="${escapeHtml(banner.title)}">
-        <img src="${escapeHtml(banner.image_url)}" alt="${escapeHtml(banner.title)}" loading="lazy" />
+        <picture>
+          ${mobileImg ? `<source media="(max-width: 720px)" srcset="${escapeHtml(mobileImg)}" />` : ''}
+          <img src="${escapeHtml(desktopImg || mobileImg)}" alt="${escapeHtml(banner.title)}" loading="lazy" />
+        </picture>
       </a>
     `;
   }

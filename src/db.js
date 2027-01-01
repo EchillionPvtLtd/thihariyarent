@@ -37,11 +37,8 @@ async function execReadWithRetry(client, sql, args) {
 }
 
 function openDatabase() {
-  const url = process.env.TURSO_DATABASE_URL;
+  const url = process.env.TURSO_DATABASE_URL || 'file:thihariyarent.sqlite';
   const authToken = process.env.TURSO_AUTH_TOKEN;
-  if (!url) {
-    throw new Error('TURSO_DATABASE_URL is not set in environment (.env).');
-  }
   const client = createClient({ url, authToken });
 
   const db = {
@@ -195,6 +192,7 @@ async function initSchema(db) {
       cta_text TEXT DEFAULT '',
       link_url TEXT DEFAULT '',
       image_url TEXT DEFAULT '',
+      mobile_image_url TEXT DEFAULT '',
       theme TEXT DEFAULT 'dark' CHECK(theme IN ('dark', 'yellow', 'light')),
       is_active INTEGER DEFAULT 1,
       sort_order INTEGER DEFAULT 0,
@@ -249,6 +247,7 @@ async function initSchema(db) {
         cta_text TEXT DEFAULT '',
         link_url TEXT DEFAULT '',
         image_url TEXT DEFAULT '',
+        mobile_image_url TEXT DEFAULT '',
         theme TEXT DEFAULT 'dark' CHECK(theme IN ('dark', 'yellow', 'light')),
         is_active INTEGER DEFAULT 1,
         sort_order INTEGER DEFAULT 0,
@@ -260,6 +259,7 @@ async function initSchema(db) {
       ALTER TABLE ad_banners_new RENAME TO ad_banners;
     `);
   }
+  await ensureCol('ad_banners', 'mobile_image_url', "TEXT DEFAULT ''");
 }
 
 async function getSettings(db) {

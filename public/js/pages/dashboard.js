@@ -9,6 +9,10 @@ export async function renderDashboard(root, params) {
     navigate('/login');
     return;
   }
+  if (state.user.role === 'admin') {
+    navigate('/admin');
+    return;
+  }
 
   let activeTab = params.get('tab') || 'public';
   const editIdParam = params.get('edit') ? Number(params.get('edit')) : null;

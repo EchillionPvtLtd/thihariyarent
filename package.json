@@ -5,6 +5,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning src/server.js",
+    "dev": "node --watch --no-warnings=ExperimentalWarning src/server.js",
     "seed": "node --no-warnings=ExperimentalWarning src/seed.js"
   },
   "dependencies": {

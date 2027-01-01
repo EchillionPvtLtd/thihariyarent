@@ -11,8 +11,9 @@ import {
   spinnerHtml,
   icon,
 } from '../api.js';
-import { state, refreshBootstrap } from '../state.js';
+import { state, navigate, refreshBootstrap } from '../state.js';
 import { renderHeader, renderFooter } from '../components/header.js';
+import { firebaseSignOut } from '../firebaseClient.js';
 import { initPickerMap } from '../components/mapHelper.js';
 
 const VALID_TABS = new Set([
@@ -68,17 +69,23 @@ export async function renderAdmin(root, params) {
   }
 
   function updateNavBadges() {
+    const pCount = Number(overviewCounts.pendingApprovals || 0);
+    const mCount = Number(overviewCounts.unreadMessages || 0);
     const pBadge = root.querySelector('[data-badge="users"]');
     const mBadge = root.querySelector('[data-badge="messages"]');
+    const bellBadge = root.querySelector('[data-badge="bell"]');
     if (pBadge) {
-      const n = Number(overviewCounts.pendingApprovals || 0);
-      pBadge.textContent = String(n);
-      pBadge.hidden = n === 0;
+      pBadge.textContent = String(pCount);
+      pBadge.hidden = pCount === 0;
     }
     if (mBadge) {
-      const n = Number(overviewCounts.unreadMessages || 0);
-      mBadge.textContent = String(n);
-      mBadge.hidden = n === 0;
+      mBadge.textContent = String(mCount);
+      mBadge.hidden = mCount === 0;
+    }
+    if (bellBadge) {
+      const totalAttn = pCount + mCount;
+      bellBadge.textContent = String(totalAttn);
+      bellBadge.hidden = totalAttn === 0;
     }
   }
 
@@ -91,6 +98,20 @@ export async function renderAdmin(root, params) {
     } catch {
       return null;
     }
+  }
+
+  const TAB_TITLES = {
+    overview: 'DASHBOARD',
+    users: 'USERS & RENTALS',
+    listings: 'LISTINGS',
+    messages: 'MESSAGES',
+    locations: 'LOCATIONS',
+    banners: 'AD BANNERS',
+    settings: 'SETTINGS',
+  };
+
+  function closeMobileSidebar() {
+    root.querySelector('.adm-shell')?.classList.remove('is-nav-open');
   }
 
   function switchTab(tab, opts = {}) {
@@ -106,8 +127,27 @@ export async function renderAdmin(root, params) {
     root.querySelectorAll('[data-atab]').forEach((b) => {
       b.classList.toggle('active', b.dataset.atab === tab);
     });
+    const pageTitleEl = root.querySelector('#adm-page-title');
+    if (pageTitleEl) pageTitleEl.textContent = TAB_TITLES[tab] || 'ADMIN';
+    const quickBtns = root.querySelector('#adm-page-actions');
+    if (quickBtns) quickBtns.hidden = tab !== 'overview';
+    closeMobileSidebar();
     const body = document.getElementById('admin-tab-body');
     if (body) renderTabContent(body);
+  }
+
+  function formatBytes(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+    return `${b} B`;
+  }
+
+  function formatPctLabel(used, limit) {
+    const pct = (Number(used || 0) / Math.max(1, Number(limit || 1))) * 100;
+    if (pct > 0 && pct < 0.1) return '<0.1%';
+    return `${pct.toFixed(1)}%`;
   }
 
   // =========================================================
@@ -119,10 +159,132 @@ export async function renderAdmin(root, params) {
     updateNavBadges();
     const c = ov.counts;
     const s = ov.settings;
+    const ch = ov.charts || {};
+    const storage = ov.storage || {};
+    const turso = storage.turso || { usedBytes: 0, limitBytes: 5 * 1024 * 1024 * 1024, tables: 0 };
+    const cld = storage.cloudinary || { configured: false, usedBytes: 0, limitBytes: 25 * 1024 * 1024 * 1024, objects: 0 };
+    const recentListings = Array.isArray(ov.recentListings) ? ov.recentListings : [];
+    const recentMessages = Array.isArray(ov.recentMessages) ? ov.recentMessages : [];
+
+    const tursoPct = Math.min(100, Math.max(0, (turso.usedBytes / Math.max(1, turso.limitBytes)) * 100));
+    const cldPct = Math.min(100, Math.max(0, (cld.usedBytes / Math.max(1, cld.limitBytes)) * 100));
+    const tursoFree = Math.max(0, turso.limitBytes - turso.usedBytes);
+    const cldFree = Math.max(0, cld.limitBytes - cld.usedBytes);
+
     const pendingCount = Number(c.pendingApprovals || 0);
     const unreadCount = Number(c.unreadMessages || 0);
+    const activeListingsCount = Number(c.activeListings ?? ch.listingsByStatus?.active ?? 0);
+
+    // Chart data prep
+    const catVeh = Number(ch.listingsByCategory?.vehicle ?? c.vehicles ?? 0);
+    const catHouse = Number(ch.listingsByCategory?.house ?? c.houses ?? 0);
+    const catTotal = Math.max(1, catVeh + catHouse);
+    const vehPct = Math.round((catVeh / catTotal) * 100);
+    const housePct = catVeh + catHouse > 0 ? 100 - vehPct : 0;
+    const donutR = 52;
+    const donutC = 2 * Math.PI * donutR;
+    const vehArc = (catVeh / catTotal) * donutC;
+    const houseArc = (catHouse / catTotal) * donutC;
+
+    const viewsVeh = Number(ch.viewsByCategory?.vehicle ?? 0);
+    const viewsHouse = Number(ch.viewsByCategory?.house ?? 0);
+
+    const st = ch.listingsByStatus || { active: 0, rented: 0, pending: 0, hidden: 0 };
+    const stTotal = Math.max(1, st.active + st.rented + st.pending + st.hidden);
+    const statusItems = [
+      { key: 'active', label: 'Active', val: Number(st.active || 0), color: '#16a34a' },
+      { key: 'rented', label: 'Rented', val: Number(st.rented || 0), color: '#facc15' },
+      { key: 'pending', label: 'Pending', val: Number(st.pending || 0), color: '#e52424' },
+      { key: 'hidden', label: 'Hidden', val: Number(st.hidden || 0), color: '#94a3b8' },
+    ];
+
+    const months = Array.isArray(ch.listingsByMonth) ? ch.listingsByMonth : [];
+    const maxMonth = Math.max(1, ...months.map((m) => Number(m.total || 0)));
+
+    const areasChart = Array.isArray(ch.listingsByArea) ? ch.listingsByArea : [];
+    const maxArea = Math.max(1, ...areasChart.map((a) => Number(a.total || 0)));
+
+    const ua = ch.usersByApproval || { approved: 0, pending: 0, denied: 0 };
+    const ut = ch.usersByType || { vehicle: 0, house: 0, both: 0, verified: 0 };
+    const uaTotal = Math.max(1, Number(ua.approved || 0) + Number(ua.pending || 0) + Number(ua.denied || 0));
+    const verifiedPct = Math.round((Number(ut.verified || 0) / Math.max(1, Number(c.users || 0))) * 100);
 
     container.innerHTML = `
+      <div class="adm-storage-grid">
+        <div class="adm-storage-card">
+          <div class="adm-storage-head">
+            <strong>Turso (database)</strong>
+            <button type="button" class="adm-storage-link" data-jump="settings">Settings</button>
+          </div>
+          <div class="adm-storage-metric-row">
+            <div class="adm-storage-val"><strong>${formatBytes(turso.usedBytes)}</strong> <span>of ${formatBytes(turso.limitBytes)} used</span></div>
+            <span class="adm-storage-pct">${formatPctLabel(turso.usedBytes, turso.limitBytes)}</span>
+          </div>
+          <div class="adm-storage-track">
+            <div class="adm-storage-fill" style="width:${Math.max(turso.usedBytes > 0 ? 1.5 : 0, tursoPct).toFixed(2)}%;"></div>
+          </div>
+          <div class="adm-storage-foot">${formatBytes(tursoFree)} free &middot; ${turso.tables || 0} tables</div>
+        </div>
+
+        <div class="adm-storage-card">
+          <div class="adm-storage-head">
+            <strong>Cloudinary (photos)</strong>
+            <button type="button" class="adm-storage-link" data-jump="banners">Banners</button>
+          </div>
+          <div class="adm-storage-metric-row">
+            <div class="adm-storage-val"><strong>${formatBytes(cld.usedBytes)}</strong> <span>of ${formatBytes(cld.limitBytes)} used</span></div>
+            <span class="adm-storage-pct">${formatPctLabel(cld.usedBytes, cld.limitBytes)}</span>
+          </div>
+          <div class="adm-storage-track">
+            <div class="adm-storage-fill" style="width:${Math.max(cld.usedBytes > 0 ? 1.5 : 0, cldPct).toFixed(2)}%;"></div>
+          </div>
+          <div class="adm-storage-foot">${cld.error ? `Status: ${escapeHtml(cld.error)}` : `${formatBytes(cldFree)} free &middot; ${cld.objects || 0} images`}</div>
+        </div>
+      </div>
+
+      <div class="adm-kpi-grid is-4col">
+        <div class="adm-kpi">
+          <div class="adm-kpi-label">Total Listings</div>
+          <div class="adm-kpi-value">${c.totalListings}</div>
+          <div class="adm-kpi-sub">${c.featuredListings || 0} featured on Home</div>
+        </div>
+        <div class="adm-kpi is-yellow">
+          <div class="adm-kpi-label">Active Listings</div>
+          <div class="adm-kpi-value">${activeListingsCount}</div>
+          <div class="adm-kpi-sub">${(viewsVeh + viewsHouse).toLocaleString('en-LK')} total views</div>
+        </div>
+        <div class="adm-kpi">
+          <div class="adm-kpi-label">Vehicles</div>
+          <div class="adm-kpi-value">${c.vehicles}</div>
+          <div class="adm-kpi-sub">${viewsVeh.toLocaleString('en-LK')} views</div>
+        </div>
+        <div class="adm-kpi">
+          <div class="adm-kpi-label">Properties</div>
+          <div class="adm-kpi-value">${c.houses}</div>
+          <div class="adm-kpi-sub">${viewsHouse.toLocaleString('en-LK')} views</div>
+        </div>
+        <div class="adm-kpi">
+          <div class="adm-kpi-label">Accounts &amp; Rentals</div>
+          <div class="adm-kpi-value">${c.users}</div>
+          <div class="adm-kpi-sub">${ut.verified || 0} verified &middot; ${c.featuredShops} featured</div>
+        </div>
+        <div class="adm-kpi ${pendingCount > 0 ? 'is-danger' : ''}">
+          <div class="adm-kpi-label">Pending Approvals</div>
+          <div class="adm-kpi-value">${pendingCount}</div>
+          <div class="adm-kpi-sub">${pendingCount > 0 ? 'Waiting for review' : 'All caught up'}</div>
+        </div>
+        <div class="adm-kpi ${unreadCount > 0 ? 'is-yellow' : ''}">
+          <div class="adm-kpi-label">Unread Messages</div>
+          <div class="adm-kpi-value">${unreadCount}</div>
+          <div class="adm-kpi-sub">Inquiries &amp; requests</div>
+        </div>
+        <div class="adm-kpi">
+          <div class="adm-kpi-label">Active Banners</div>
+          <div class="adm-kpi-value">${c.banners}</div>
+          <div class="adm-kpi-sub">${c.areas} areas covered</div>
+        </div>
+      </div>
+
       ${
         pendingCount > 0 || unreadCount > 0
           ? `
@@ -158,68 +320,258 @@ export async function renderAdmin(root, params) {
           : ''
       }
 
-      <div class="adm-kpi-grid">
-        <div class="adm-kpi is-yellow">
-          <div class="adm-kpi-label">Total Listings</div>
-          <div class="adm-kpi-value">${c.totalListings}</div>
-          <div class="adm-kpi-sub">${c.featuredListings || 0} featured on Home</div>
+      <div class="adm-charts-grid">
+        <div class="adm-card adm-chart-card">
+          <div class="adm-card-head">
+            <div>
+              <h2>Listings by Category</h2>
+              <p class="adm-card-sub">Vehicles vs Properties split</p>
+            </div>
+          </div>
+          <div class="adm-donut-layout">
+            <div class="adm-donut-wrap">
+              <svg viewBox="0 0 140 140" class="adm-donut-svg" aria-label="Listings by category chart">
+                <circle cx="70" cy="70" r="${donutR}" fill="none" stroke="#eef1f6" stroke-width="18" />
+                ${
+                  catVeh + catHouse > 0
+                    ? `
+                  <circle cx="70" cy="70" r="${donutR}" fill="none" stroke="#facc15" stroke-width="18"
+                    stroke-dasharray="${vehArc.toFixed(2)} ${donutC.toFixed(2)}"
+                    transform="rotate(-90 70 70)" />
+                  <circle cx="70" cy="70" r="${donutR}" fill="none" stroke="#0a0a0a" stroke-width="18"
+                    stroke-dasharray="${houseArc.toFixed(2)} ${donutC.toFixed(2)}"
+                    stroke-dashoffset="${(-vehArc).toFixed(2)}"
+                    transform="rotate(-90 70 70)" />
+                `
+                    : ''
+                }
+              </svg>
+              <div class="adm-donut-center">
+                <strong>${catVeh + catHouse}</strong>
+                <span>Total</span>
+              </div>
+            </div>
+            <div class="adm-chart-legend">
+              <div class="adm-legend-row">
+                <span class="adm-swatch" style="background:#facc15;"></span>
+                <span class="adm-legend-label">Vehicles</span>
+                <strong>${catVeh}</strong>
+                <span class="adm-legend-pct">${vehPct}%</span>
+              </div>
+              <div class="adm-legend-row">
+                <span class="adm-swatch" style="background:#0a0a0a;"></span>
+                <span class="adm-legend-label">Properties</span>
+                <strong>${catHouse}</strong>
+                <span class="adm-legend-pct">${housePct}%</span>
+              </div>
+              <div class="adm-legend-divider"></div>
+              <div class="adm-legend-row is-sub">
+                <span class="adm-legend-label">Vehicle views</span>
+                <strong>${viewsVeh.toLocaleString('en-LK')}</strong>
+              </div>
+              <div class="adm-legend-row is-sub">
+                <span class="adm-legend-label">Property views</span>
+                <strong>${viewsHouse.toLocaleString('en-LK')}</strong>
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="adm-kpi">
-          <div class="adm-kpi-label">Vehicles</div>
-          <div class="adm-kpi-value">${c.vehicles}</div>
-          <div class="adm-kpi-sub">Active &amp; archived</div>
+
+        <div class="adm-card adm-chart-card">
+          <div class="adm-card-head">
+            <div>
+              <h2>Listing Status Breakdown</h2>
+              <p class="adm-card-sub">Current moderation &amp; availability state</p>
+            </div>
+          </div>
+          <div class="adm-stacked-bar" role="img" aria-label="Listing status distribution">
+            ${statusItems
+              .filter((it) => it.val > 0)
+              .map(
+                (it) =>
+                  `<div class="adm-stacked-seg" style="width:${((it.val / stTotal) * 100).toFixed(2)}%;background:${it.color};" title="${escapeHtml(it.label)}: ${it.val}"></div>`
+              )
+              .join('')}
+          </div>
+          <div class="adm-hbar-list">
+            ${statusItems
+              .map((it) => {
+                const pct = Math.round((it.val / stTotal) * 100);
+                return `
+                  <div class="adm-hbar-row">
+                    <div class="adm-hbar-top">
+                      <span class="adm-hbar-label"><span class="adm-swatch" style="background:${it.color};"></span>${escapeHtml(it.label)}</span>
+                      <span class="adm-hbar-val"><strong>${it.val}</strong> (${pct}%)</span>
+                    </div>
+                    <div class="adm-hbar-track">
+                      <div class="adm-hbar-fill" style="width:${pct}%;background:${it.color};"></div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
         </div>
-        <div class="adm-kpi">
-          <div class="adm-kpi-label">Properties</div>
-          <div class="adm-kpi-value">${c.houses}</div>
-          <div class="adm-kpi-sub">Houses, rooms &amp; shops</div>
+
+        <div class="adm-card adm-chart-card">
+          <div class="adm-card-head">
+            <div>
+              <h2>Listings Added (Last 6 Months)</h2>
+              <p class="adm-card-sub">Monthly Vehicles &amp; Properties activity</p>
+            </div>
+            <div class="adm-mini-legend">
+              <span><i class="adm-swatch" style="background:#facc15;"></i>Vehicles</span>
+              <span><i class="adm-swatch" style="background:#0a0a0a;"></i>Properties</span>
+            </div>
+          </div>
+          <div class="adm-col-chart" role="img" aria-label="Monthly listings added bar chart">
+            ${months
+              .map((m) => {
+                const vH = Math.round((m.vehicles / maxMonth) * 100);
+                const hH = Math.round((m.houses / maxMonth) * 100);
+                return `
+                  <div class="adm-col-item" title="${escapeHtml(m.label)}: ${m.vehicles} vehicles, ${m.houses} properties (${m.total} total)">
+                    <div class="adm-col-count">${m.total}</div>
+                    <div class="adm-col-bars">
+                      <div class="adm-col-bar" style="height:${m.vehicles > 0 ? Math.max(8, vH) : 0}%;background:#facc15;"></div>
+                      <div class="adm-col-bar" style="height:${m.houses > 0 ? Math.max(8, hH) : 0}%;background:#0a0a0a;"></div>
+                    </div>
+                    <div class="adm-col-label">${escapeHtml(m.label)}</div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
         </div>
-        <div class="adm-kpi">
-          <div class="adm-kpi-label">Accounts &amp; Rentals</div>
-          <div class="adm-kpi-value">${c.users}</div>
-          <div class="adm-kpi-sub">${c.featuredShops} featured rentals</div>
-        </div>
-        <div class="adm-kpi ${pendingCount > 0 ? 'is-danger' : ''}">
-          <div class="adm-kpi-label">Pending Approvals</div>
-          <div class="adm-kpi-value">${pendingCount}</div>
-          <div class="adm-kpi-sub">${pendingCount > 0 ? 'Action needed' : 'All caught up'}</div>
-        </div>
-        <div class="adm-kpi ${unreadCount > 0 ? 'is-yellow' : ''}">
-          <div class="adm-kpi-label">Unread Messages</div>
-          <div class="adm-kpi-value">${unreadCount}</div>
-          <div class="adm-kpi-sub">${c.areas} areas | ${c.banners} active banners</div>
+
+        <div class="adm-card adm-chart-card">
+          <div class="adm-card-head">
+            <div>
+              <h2>Top Areas by Listings</h2>
+              <p class="adm-card-sub">Vehicles (yellow) + Properties (black)</p>
+            </div>
+          </div>
+          ${
+            !areasChart.length
+              ? `<div class="adm-empty">No listings yet to display area distribution.</div>`
+              : `
+            <div class="adm-hbar-list">
+              ${areasChart
+                .map((a) => {
+                  const vW = (a.vehicles / maxArea) * 100;
+                  const hW = (a.houses / maxArea) * 100;
+                  return `
+                    <div class="adm-hbar-row" title="${escapeHtml(a.name)}: ${a.vehicles} vehicles, ${a.houses} properties">
+                      <div class="adm-hbar-top">
+                        <span class="adm-hbar-label">${escapeHtml(a.name)}</span>
+                        <span class="adm-hbar-val"><strong>${a.total}</strong> (${a.vehicles}V / ${a.houses}P)</span>
+                      </div>
+                      <div class="adm-hbar-track adm-hbar-stack">
+                        <div class="adm-hbar-fill" style="width:${vW.toFixed(1)}%;background:#facc15;"></div>
+                        <div class="adm-hbar-fill" style="width:${hW.toFixed(1)}%;background:#0a0a0a;"></div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          }
         </div>
       </div>
 
       <div class="adm-card">
         <div class="adm-card-head">
-          <h2>Quick Actions</h2>
+          <div>
+            <h2>Accounts Health</h2>
+            <p class="adm-card-sub">Approval status &amp; verification coverage across ${c.users} accounts</p>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" data-jump="users">Manage Users</button>
         </div>
-        <div class="adm-quick-grid">
-          <button type="button" class="adm-quick-btn" data-jump="users">
-            <strong>Users &amp; Rentals</strong>
-            <span>Approve, verify, feature &amp; set quotas</span>
-          </button>
-          <button type="button" class="adm-quick-btn" data-jump="listings">
-            <strong>Manage Listings</strong>
-            <span>Status, featured pins &amp; coordinates</span>
-          </button>
-          <button type="button" class="adm-quick-btn" data-jump="settings">
-            <strong>Settings &amp; Limits</strong>
-            <span>Global upload limits &amp; site copy</span>
-          </button>
-          <button type="button" class="adm-quick-btn" data-jump="locations">
-            <strong>Locations</strong>
-            <span>Provinces, districts &amp; area centers</span>
-          </button>
-          <button type="button" class="adm-quick-btn" data-jump="banners">
-            <strong>Ad Banners</strong>
-            <span>Manage home promo slots &amp; images</span>
-          </button>
-          <button type="button" class="adm-quick-btn" data-jump="messages">
-            <strong>Messages</strong>
-            <span>Inquiries, approvals &amp; verifications</span>
-          </button>
+        <div class="adm-acct-metrics">
+          <div class="adm-acct-box">
+            <span class="adm-kpi-label">Approved</span>
+            <strong>${ua.approved || 0}</strong>
+            <div class="adm-hbar-track"><div class="adm-hbar-fill" style="width:${Math.round(((ua.approved || 0) / uaTotal) * 100)}%;background:#16a34a;"></div></div>
+          </div>
+          <div class="adm-acct-box">
+            <span class="adm-kpi-label">Pending Review</span>
+            <strong>${ua.pending || 0}</strong>
+            <div class="adm-hbar-track"><div class="adm-hbar-fill" style="width:${Math.round(((ua.pending || 0) / uaTotal) * 100)}%;background:#facc15;"></div></div>
+          </div>
+          <div class="adm-acct-box">
+            <span class="adm-kpi-label">Denied</span>
+            <strong>${ua.denied || 0}</strong>
+            <div class="adm-hbar-track"><div class="adm-hbar-fill" style="width:${Math.round(((ua.denied || 0) / uaTotal) * 100)}%;background:#e52424;"></div></div>
+          </div>
+          <div class="adm-acct-box">
+            <span class="adm-kpi-label">Verified Rentals</span>
+            <strong>${ut.verified || 0} <small class="adm-muted">(${verifiedPct}%)</small></strong>
+            <div class="adm-hbar-track"><div class="adm-hbar-fill" style="width:${verifiedPct}%;background:#0a0a0a;"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="adm-recent-grid">
+        <div class="adm-card adm-recent-card">
+          <div class="adm-card-head">
+            <h2>Recent Listings</h2>
+            <button type="button" class="btn btn-sm btn-outline" data-jump="listings">All Listings</button>
+          </div>
+          ${
+            !recentListings.length
+              ? `<div class="adm-recent-empty">No listings yet.</div>`
+              : `
+            <div class="adm-recent-list">
+              ${recentListings
+                .map(
+                  (l) => `
+                <a href="/listings/${l.id}" target="_blank" rel="noopener" class="adm-recent-item">
+                  ${
+                    l.thumbnail
+                      ? `<img src="${escapeHtml(l.thumbnail)}" alt="" class="adm-recent-thumb" />`
+                      : `<span class="adm-recent-thumb adm-thumb-empty">${l.category === 'vehicle' ? 'VEH' : 'PROP'}</span>`
+                  }
+                  <div class="adm-recent-info">
+                    <strong>${escapeHtml(l.title)}</strong>
+                    <span>Rs. ${formatPrice(l.price)} ${formatUnit(l.price_unit)} &middot; ${escapeHtml(l.area_name || 'Thihariya')}</span>
+                  </div>
+                  <span class="badge ${l.status === 'active' ? 'badge-green' : l.status === 'rented' ? 'badge-yellow' : 'badge-hidden'}">${escapeHtml(l.status)}</span>
+                </a>
+              `
+                )
+                .join('')}
+            </div>
+          `
+          }
+        </div>
+
+        <div class="adm-card adm-recent-card">
+          <div class="adm-card-head">
+            <h2>Latest Messages</h2>
+            <button type="button" class="btn btn-sm btn-outline" data-jump="messages">All Messages</button>
+          </div>
+          ${
+            !recentMessages.length
+              ? `<div class="adm-recent-empty">No messages yet.</div>`
+              : `
+            <div class="adm-recent-list">
+              ${recentMessages
+                .map(
+                  (m) => `
+                <div class="adm-recent-item">
+                  <div class="adm-recent-info">
+                    <strong>${escapeHtml(m.name)}${m.subject ? ` &middot; <small class="adm-muted">${escapeHtml(m.subject)}</small>` : ''}</strong>
+                    <span>${escapeHtml(String(m.message || '').slice(0, 88))}${String(m.message || '').length > 88 ? '...' : ''}</span>
+                  </div>
+                  <span class="badge ${m.is_read ? 'badge-green' : 'badge-yellow'}">${m.is_read ? 'Read' : 'New'}</span>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          `
+          }
         </div>
       </div>
 
@@ -304,6 +656,40 @@ export async function renderAdmin(root, params) {
             <div class="field">
               <label>Home Hero Subtitle</label>
               <textarea name="hero_subtitle" class="textarea" style="min-height:70px;">${escapeHtml(s.hero_subtitle || '')}</textarea>
+            </div>
+            <div class="field" style="margin-top:8px;">
+              <label>Desktop Hero Banner Image (PC &amp; landscape tablets)</label>
+              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:6px;">
+                <div style="width:208px;height:117px;background:#141414;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">
+                  <img id="s-hero-desktop-preview" src="${escapeHtml(s.hero_desktop_image || '/images/hero-banner.jpg')}" alt="Desktop hero preview" style="width:100%;height:100%;object-fit:cover;display:block;" />
+                </div>
+                <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
+                  <input id="s-hero-desktop-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-sm btn-dark" id="s-hero-desktop-upload-btn">Upload Desktop Image</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="s-hero-desktop-reset-btn" ${s.hero_desktop_image ? '' : 'hidden'}>Reset to Default</button>
+                    <span class="adm-muted" id="s-hero-desktop-status">${s.hero_desktop_image ? 'Using custom uploaded image' : 'Using default built-in image'}</span>
+                  </div>
+                  <div class="field-hint">Recommended size: <strong>1600 &times; 900 px</strong> (or <strong>1920 &times; 1080 px</strong>, 16:9 ratio, min 1344 &times; 756 px). Keep the left side darker for white title text. JPG, PNG, WebP, or GIF, max 6 MB.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field" style="margin-top:8px;">
+              <label>Mobile Hero Banner Image (phones &le; 720px)</label>
+              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:6px;">
+                <div style="width:168px;height:140px;background:#000000;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">
+                  <img id="s-hero-mobile-preview" src="${escapeHtml(s.hero_mobile_image || '/images/hero-mobile-banner.jpg?v=14')}" alt="Mobile hero preview" style="width:100%;height:100%;object-fit:contain;display:block;" />
+                </div>
+                <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
+                  <input id="s-hero-mobile-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-sm btn-dark" id="s-hero-mobile-upload-btn">Upload Mobile Image</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="s-hero-mobile-reset-btn" ${s.hero_mobile_image ? '' : 'hidden'}>Reset to Default</button>
+                    <span class="adm-muted" id="s-hero-mobile-status">${s.hero_mobile_image ? 'Using custom uploaded image' : 'Using default built-in image'}</span>
+                  </div>
+                  <div class="field-hint">Recommended size: <strong>1200 &times; 1000 px</strong> (6:5 ratio, fills the banner edge-to-edge). JPG, PNG, WebP, or GIF, max 6 MB.</div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -396,6 +782,87 @@ export async function renderAdmin(root, params) {
       } finally {
         saveBtn.disabled = false;
       }
+    });
+
+    const bindHeroImageControl = ({ prefix, endpoint, defaultSrc, label }) => {
+      const fileEl = document.getElementById(`${prefix}-file`);
+      const previewEl = document.getElementById(`${prefix}-preview`);
+      const uploadBtn = document.getElementById(`${prefix}-upload-btn`);
+      const resetBtn = document.getElementById(`${prefix}-reset-btn`);
+      const statusEl = document.getElementById(`${prefix}-status`);
+      const alertBox = document.getElementById('admin-settings-alert');
+
+      fileEl?.addEventListener('change', () => {
+        const file = fileEl.files?.[0];
+        if (!file) return;
+        const objUrl = URL.createObjectURL(file);
+        previewEl.src = objUrl;
+        previewEl.onload = () => URL.revokeObjectURL(objUrl);
+      });
+
+      uploadBtn?.addEventListener('click', async () => {
+        const file = fileEl?.files?.[0];
+        if (!file) {
+          toast('Please choose an image file first.', 'error');
+          return;
+        }
+        const ok = await confirmAction({
+          title: `Update ${label}`,
+          message: `Upload and immediately set this image as the ${label.toLowerCase()}?`,
+          confirmText: 'Upload Image',
+        });
+        if (!ok) return;
+        alertBox.innerHTML = '';
+        await runAction(uploadBtn, async () => {
+          const fd = new FormData();
+          fd.set('image', file);
+          const data = await apiRequest(endpoint, { method: 'POST', body: fd });
+          await refreshBootstrap();
+          previewEl.src = data.url;
+          fileEl.value = '';
+          resetBtn.hidden = false;
+          statusEl.textContent = 'Using custom uploaded image';
+          alertBox.innerHTML = `<div class="alert alert-success">${escapeHtml(label)} updated.</div>`;
+          toast(`${label} updated.`);
+          uploadBtn.disabled = false;
+        });
+      });
+
+      resetBtn?.addEventListener('click', async () => {
+        const ok = await confirmAction({
+          title: `Reset ${label}`,
+          message: `Remove the custom ${label.toLowerCase()} and restore the default banner?`,
+          confirmText: 'Reset to Default',
+          danger: true,
+        });
+        if (!ok) return;
+        alertBox.innerHTML = '';
+        await runAction(resetBtn, async () => {
+          await apiRequest(endpoint, { method: 'DELETE' });
+          await refreshBootstrap();
+          previewEl.src = defaultSrc;
+          fileEl.value = '';
+          resetBtn.hidden = true;
+          statusEl.textContent = 'Using default built-in image';
+          alertBox.innerHTML = `<div class="alert alert-success">${escapeHtml(label)} reset to default.</div>`;
+          toast(`${label} reset to default.`);
+          resetBtn.disabled = false;
+        });
+      });
+    };
+
+    bindHeroImageControl({
+      prefix: 's-hero-desktop',
+      endpoint: '/api/admin/settings/hero-desktop-image',
+      defaultSrc: '/images/hero-banner.jpg',
+      label: 'Desktop Hero Image',
+    });
+
+    bindHeroImageControl({
+      prefix: 's-hero-mobile',
+      endpoint: '/api/admin/settings/hero-mobile-image',
+      defaultSrc: '/images/hero-mobile-banner.jpg?v=14',
+      label: 'Mobile Hero Image',
     });
   }
 
@@ -1514,8 +1981,8 @@ export async function renderAdmin(root, params) {
               <div class="adm-banner-row ${b.is_active ? '' : 'is-inactive'}">
                 <div class="adm-banner-preview theme-${escapeHtml(b.theme || 'dark')}">
                   ${
-                    b.image_url
-                      ? `<img src="${escapeHtml(b.image_url)}" alt="" />`
+                    b.image_url || b.mobile_image_url
+                      ? `<img src="${escapeHtml(b.image_url || b.mobile_image_url)}" alt="" />`
                       : `<span>${escapeHtml(b.theme || 'dark')}</span>`
                   }
                 </div>
@@ -1524,6 +1991,8 @@ export async function renderAdmin(root, params) {
                     <span class="badge badge-dark">${escapeHtml(slotLabel(b.slot))}</span>
                     <span class="badge badge-light">${escapeHtml(b.theme || 'dark')}</span>
                     <span class="badge ${b.is_active ? 'badge-green' : 'badge-hidden'}">${b.is_active ? 'Active' : 'Off'}</span>
+                    ${b.image_url ? `<span class="badge badge-light">PC img</span>` : ''}
+                    ${b.mobile_image_url ? `<span class="badge badge-light">Mobile img</span>` : ''}
                     <span class="adm-muted">Order: ${b.sort_order ?? 0}</span>
                   </div>
                   <div class="adm-item-title">${escapeHtml(b.title)}</div>
@@ -1941,21 +2410,35 @@ export async function renderAdmin(root, params) {
               <input name="link_url" class="input" value="${escapeHtml(b.link_url || '/contact')}" />
             </div>
           </div>
-          <div class="field">
-            <label>Optional Ad Image Upload</label>
-            ${
-              b.image_url
-                ? `<div class="adm-banner-modal-preview"><img src="${escapeHtml(b.image_url)}" alt="Current banner" /></div>`
-                : ''
-            }
-            <input name="image" type="file" accept="image/*" class="input" style="padding:6px;" />
-            <div class="field-hint">Exact banner slot height: 240px. Recommended size: 900 &times; 240 px (2-column) or 1400 &times; 240 px (full-width).</div>
-            ${
-              b.image_url
-                ? `<label class="checkbox-row" style="margin-top:6px;"><input type="checkbox" name="remove_image" value="1" /> Remove current uploaded image</label>`
-                : ''
-            }
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Desktop Ad Image (PC &amp; tablet)</label>
+              <div class="adm-banner-modal-preview" id="bm-desktop-preview-wrap" ${b.image_url ? '' : 'hidden'}>
+                <img id="bm-desktop-preview" src="${escapeHtml(b.image_url || '')}" alt="Desktop banner preview" />
+              </div>
+              <input id="bm-desktop-file" name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
+              <div class="field-hint" id="bm-desktop-hint"></div>
+              ${
+                b.image_url
+                  ? `<label class="checkbox-row" style="margin-top:6px;"><input type="checkbox" name="remove_image" value="1" /> Remove current desktop image</label>`
+                  : ''
+              }
+            </div>
+            <div class="field">
+              <label>Mobile Ad Image (phones &le; 720px)</label>
+              <div class="adm-banner-modal-preview" id="bm-mobile-preview-wrap" ${b.mobile_image_url ? '' : 'hidden'}>
+                <img id="bm-mobile-preview" src="${escapeHtml(b.mobile_image_url || '')}" alt="Mobile banner preview" />
+              </div>
+              <input id="bm-mobile-file" name="mobile_image" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
+              <div class="field-hint" id="bm-mobile-hint"></div>
+              ${
+                b.mobile_image_url
+                  ? `<label class="checkbox-row" style="margin-top:6px;"><input type="checkbox" name="remove_mobile_image" value="1" /> Remove current mobile image</label>`
+                  : ''
+              }
+            </div>
           </div>
+          <div class="field-hint" style="margin-top:-6px;margin-bottom:10px;">If you only upload one image, it is used on both desktop and mobile. JPG, PNG, WebP, or GIF, max 6 MB.</div>
           <div class="field">
             <label class="checkbox-row">
               <input type="checkbox" name="is_active" value="1" ${b.is_active !== false ? 'checked' : ''} />
@@ -1969,6 +2452,51 @@ export async function renderAdmin(root, params) {
         <button type="button" class="btn btn-yellow" id="banner-save-btn">${isEdit ? 'Save Banner' : 'Create Banner'}</button>
       `,
       onMount: (backdrop) => {
+        const slotHints = {
+          'hero-side': {
+            desktop: 'Recommended: 1200 × 675 px (16:9 ratio, min 800 × 450 px).',
+            mobile: 'Recommended: 900 × 450 px (2:1 ratio, displays at 170px height).',
+          },
+          'after-hero': {
+            desktop: 'Recommended: 1200 × 600 px (2:1 ratio, min 800 × 400 px).',
+            mobile: 'Recommended: 900 × 450 px (2:1 ratio, displays at 170px height).',
+          },
+          'after-featured-shops': {
+            desktop: 'Recommended: 1400 × 240 px (full-width banner, 240px tall).',
+            mobile: 'Recommended: 900 × 450 px (2:1 ratio, displays at 170px height).',
+          },
+          'after-featured-listings': {
+            desktop: 'Recommended: 1200 × 600 px (2:1 ratio, min 800 × 400 px).',
+            mobile: 'Recommended: 900 × 450 px (2:1 ratio, displays at 170px height).',
+          },
+        };
+        const slotSelect = backdrop.querySelector('[name="slot"]');
+        const desktopHint = backdrop.querySelector('#bm-desktop-hint');
+        const mobileHint = backdrop.querySelector('#bm-mobile-hint');
+        const syncHints = () => {
+          const h = slotHints[slotSelect?.value] || slotHints['after-hero'];
+          if (desktopHint) desktopHint.textContent = h.desktop;
+          if (mobileHint) mobileHint.textContent = h.mobile;
+        };
+        syncHints();
+        slotSelect?.addEventListener('change', syncHints);
+
+        const bindPreview = (fileSel, wrapSel, imgSel) => {
+          const fileEl = backdrop.querySelector(fileSel);
+          const wrapEl = backdrop.querySelector(wrapSel);
+          const imgEl = backdrop.querySelector(imgSel);
+          fileEl?.addEventListener('change', () => {
+            const file = fileEl.files?.[0];
+            if (!file) return;
+            const objUrl = URL.createObjectURL(file);
+            imgEl.src = objUrl;
+            imgEl.onload = () => URL.revokeObjectURL(objUrl);
+            wrapEl.hidden = false;
+          });
+        };
+        bindPreview('#bm-desktop-file', '#bm-desktop-preview-wrap', '#bm-desktop-preview');
+        bindPreview('#bm-mobile-file', '#bm-mobile-preview-wrap', '#bm-mobile-preview');
+
         const saveBtn = backdrop.querySelector('#banner-save-btn');
         saveBtn.addEventListener('click', async () => {
           const form = backdrop.querySelector('#banner-form');
@@ -2019,47 +2547,122 @@ export async function renderAdmin(root, params) {
   }
 
   function drawShell() {
-    root.innerHTML = `
-      <div class="adm-banner">
-        <div class="container adm-banner-inner">
-          <div>
-            <span class="adm-eyebrow">ADMIN CONTROL</span>
-            <h1>Admin Panel</h1>
-            <p>Manage approvals, rentals, listings, upload limits, locations, banners &amp; messages.</p>
-          </div>
-          <div class="adm-banner-actions">
-            <a href="/" data-link class="btn btn-outline adm-btn-ghost">View Site</a>
-            <a href="/dashboard?tab=new" data-link class="btn btn-yellow">+ Add Listing</a>
-          </div>
-        </div>
-      </div>
+    const adminName = state.user.name || 'Administrator';
+    const adminEmail = state.user.email || '';
+    const adminInitial = initials(adminName).slice(0, 1);
+    const navIcons = {
+      overview: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>`,
+      users: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+      listings: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`,
+      messages: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+      locations: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>`,
+      banners: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><rect x="3" y="3" width="18" height="18"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
+      settings: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      external: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+      logout: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`,
+      bell: `<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 22a2.2 2.2 0 0 0 2.15-1.75h-4.3A2.2 2.2 0 0 0 12 22Zm6.5-6v-5c0-3.1-1.64-5.64-4.5-6.32V4a2 2 0 0 0-4 0v.68C7.13 5.36 5.5 7.92 5.5 11v5l-2 2v1h17v-1l-2-2Z"/></svg>`,
+      menu: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>`,
+    };
 
-      <section class="adm-section">
-        <div class="container">
-          <div class="adm-layout">
-            <aside class="adm-nav" aria-label="Admin sections">
-              <button type="button" data-atab="overview" class="${activeTab === 'overview' ? 'active' : ''}"><span>Overview</span></button>
-              <button type="button" data-atab="users" class="${activeTab === 'users' ? 'active' : ''}">
-                <span>Users &amp; Rentals</span>
-                <span class="adm-nav-badge" data-badge="users" hidden>0</span>
+    root.innerHTML = `
+      <div class="adm-shell">
+        <div class="adm-side-backdrop" id="adm-side-backdrop"></div>
+        <aside class="adm-sidebar" aria-label="Admin navigation">
+          <div class="adm-sidebar-brand">
+            <a href="/admin" data-link class="adm-brand-link" aria-label="Thihariya Rent Admin">
+              <img src="/images/thihariya-rent-logo.png?v=3" alt="Thihariya Rent" class="adm-sidebar-logo" />
+              <span class="adm-sidebar-role">ADMIN</span>
+            </a>
+          </div>
+
+          <nav class="adm-sidebar-nav">
+            <button type="button" data-atab="overview" class="${activeTab === 'overview' ? 'active' : ''}">${navIcons.overview}<span>Dashboard</span></button>
+            <button type="button" data-atab="users" class="${activeTab === 'users' ? 'active' : ''}">
+              ${navIcons.users}<span>Users &amp; Rentals</span>
+              <span class="adm-nav-badge" data-badge="users" hidden>0</span>
+            </button>
+            <button type="button" data-atab="listings" class="${activeTab === 'listings' ? 'active' : ''}">${navIcons.listings}<span>Listings</span></button>
+            <button type="button" data-atab="messages" class="${activeTab === 'messages' ? 'active' : ''}">
+              ${navIcons.messages}<span>Messages</span>
+              <span class="adm-nav-badge" data-badge="messages" hidden>0</span>
+            </button>
+            <button type="button" data-atab="locations" class="${activeTab === 'locations' ? 'active' : ''}">${navIcons.locations}<span>Locations</span></button>
+            <button type="button" data-atab="banners" class="${activeTab === 'banners' ? 'active' : ''}">${navIcons.banners}<span>Banners &amp; Ads</span></button>
+            <button type="button" data-atab="settings" class="${activeTab === 'settings' ? 'active' : ''}">${navIcons.settings}<span>Website Settings</span></button>
+          </nav>
+
+          <div class="adm-sidebar-foot">
+            <a href="/" data-link class="adm-side-util">${navIcons.external}<span>View Site</span></a>
+            <button type="button" id="adm-logout-btn" class="adm-side-util">${navIcons.logout}<span>Logout</span></button>
+          </div>
+        </aside>
+
+        <div class="adm-workspace">
+          <header class="adm-topbar">
+            <div class="adm-topbar-left">
+              <button type="button" class="adm-mobile-toggle" id="adm-mobile-toggle" aria-label="Toggle admin menu">${navIcons.menu}</button>
+            </div>
+            <div class="adm-topbar-right">
+              <button type="button" class="adm-bell-btn" id="adm-bell-btn" aria-label="Notifications">
+                ${navIcons.bell}
+                <span class="adm-bell-badge" data-badge="bell" hidden>0</span>
               </button>
-              <button type="button" data-atab="listings" class="${activeTab === 'listings' ? 'active' : ''}"><span>Listings</span></button>
-              <button type="button" data-atab="messages" class="${activeTab === 'messages' ? 'active' : ''}">
-                <span>Messages</span>
-                <span class="adm-nav-badge" data-badge="messages" hidden>0</span>
-              </button>
-              <button type="button" data-atab="locations" class="${activeTab === 'locations' ? 'active' : ''}"><span>Locations</span></button>
-              <button type="button" data-atab="banners" class="${activeTab === 'banners' ? 'active' : ''}"><span>Ad Banners</span></button>
-              <button type="button" data-atab="settings" class="${activeTab === 'settings' ? 'active' : ''}"><span>Settings</span></button>
-            </aside>
+              <div class="adm-admin-profile">
+                <span class="adm-admin-avatar">${escapeHtml(adminInitial)}</span>
+                <div class="adm-admin-meta">
+                  <strong>${escapeHtml(adminName)}</strong>
+                  <span>${escapeHtml(adminEmail)}</span>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div class="adm-content">
+            <div class="adm-page-head">
+              <h1 id="adm-page-title">${escapeHtml(TAB_TITLES[activeTab] || 'DASHBOARD')}</h1>
+              <div class="adm-page-actions" id="adm-page-actions" ${activeTab === 'overview' ? '' : 'hidden'}>
+                <button type="button" class="adm-action-btn is-dark" data-head-jump="banners">BANNERS</button>
+                <button type="button" class="adm-action-btn" data-head-jump="locations">LOCATIONS</button>
+                <button type="button" class="adm-action-btn" data-head-jump="users">USERS</button>
+                <button type="button" class="adm-action-btn" data-head-jump="messages">MESSAGES</button>
+              </div>
+            </div>
             <main id="admin-tab-body" class="adm-main"></main>
           </div>
         </div>
-      </section>
+      </div>
     `;
 
     root.querySelectorAll('[data-atab]').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.atab));
+    });
+    root.querySelectorAll('[data-head-jump]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.headJump));
+    });
+    root.querySelector('#adm-bell-btn')?.addEventListener('click', () => {
+      if (Number(overviewCounts.pendingApprovals || 0) > 0) {
+        switchTab('users', { userFilter: 'pending' });
+      } else {
+        switchTab('messages', { msgFilter: 'unread' });
+      }
+    });
+    root.querySelector('#adm-mobile-toggle')?.addEventListener('click', () => {
+      root.querySelector('.adm-shell')?.classList.toggle('is-nav-open');
+    });
+    root.querySelector('#adm-side-backdrop')?.addEventListener('click', closeMobileSidebar);
+    root.querySelector('#adm-logout-btn')?.addEventListener('click', async () => {
+      try {
+        await firebaseSignOut().catch(() => {});
+        await apiRequest('/api/auth/logout', { method: 'POST' });
+        state.pendingFirebaseReg = null;
+        await refreshBootstrap();
+        renderHeader();
+        renderFooter();
+        toast('Signed out.');
+        navigate('/');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     });
 
     if (activeTab !== 'overview') {

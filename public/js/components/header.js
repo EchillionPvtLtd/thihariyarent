@@ -53,7 +53,8 @@ export function renderHeader() {
   };
 
   const user = state.user;
-  const postHref = user ? '/dashboard?tab=new' : '/register';
+  const isAdmin = Boolean(user && user.role === 'admin');
+  const postHref = isAdmin ? '/admin' : user ? '/dashboard?tab=new' : '/register';
   const darkPostPages =
     path === '/listings' ||
     path === '/listings/' ||
@@ -70,37 +71,63 @@ export function renderHeader() {
     const avatarInner = user.avatar_url
       ? `<img class="avatar-sm" src="${escapeHtml(user.avatar_url)}" alt="${escapeHtml(user.name)}" />`
       : `<span class="avatar-sm">${escapeHtml(initials(user.name))}</span>`;
-    accountHtml = `
-      <div class="user-menu" id="user-menu">
-        <button type="button" class="user-trigger" id="user-menu-btn">
+    if (isAdmin) {
+      accountHtml = `
+        <div class="user-menu" id="user-menu">
+          <button type="button" class="user-trigger" id="user-menu-btn">
+            ${avatarInner}
+            <span>${escapeHtml(user.name.split(' ')[0])}</span>
+          </button>
+          <div class="user-dropdown">
+            <a href="/admin" data-link><strong>Admin Panel</strong></a>
+            <button type="button" id="logout-btn">Sign Out</button>
+          </div>
+        </div>
+      `;
+      mobileAuthHtml = `
+        <div class="drawer-user">
           ${avatarInner}
-          <span>${escapeHtml(user.name.split(' ')[0])}</span>
-        </button>
-        <div class="user-dropdown">
-          <a href="/dashboard" data-link>Dashboard</a>
-          <a href="/dashboard?tab=new" data-link>Add Listing</a>
-          <a href="/users/${user.id}" data-link>My Page</a>
-          <a href="/dashboard?tab=profile" data-link>Profile</a>
-          ${user.role === 'admin' ? `<a href="/admin" data-link><strong>Admin</strong></a>` : ''}
-          <button type="button" id="logout-btn">Sign Out</button>
+          <div class="drawer-user-info">
+            <strong>${escapeHtml(user.name)}</strong>
+            <span>${escapeHtml(user.email || 'Super Admin')}</span>
+          </div>
         </div>
-      </div>
-    `;
-    mobileAuthHtml = `
-      <div class="drawer-user">
-        ${avatarInner}
-        <div class="drawer-user-info">
-          <strong>${escapeHtml(user.name)}</strong>
-          <span>${escapeHtml(user.email || '')}</span>
+        <div class="drawer-section-links">
+          <a href="/admin" data-link class="${isActive('/admin')}">Admin Panel</a>
+          <button type="button" id="mobile-logout-btn" class="drawer-logout">Sign Out</button>
         </div>
-      </div>
-      <div class="drawer-section-links">
-        <a href="/dashboard" data-link class="${isActive('/dashboard')}">Dashboard</a>
-        <a href="/users/${user.id}" data-link class="${isActive(`/users/${user.id}`)}">My Page</a>
-        ${user.role === 'admin' ? `<a href="/admin" data-link class="${isActive('/admin')}">Admin</a>` : ''}
-        <button type="button" id="mobile-logout-btn" class="drawer-logout">Sign Out</button>
-      </div>
-    `;
+      `;
+    } else {
+      accountHtml = `
+        <div class="user-menu" id="user-menu">
+          <button type="button" class="user-trigger" id="user-menu-btn">
+            ${avatarInner}
+            <span>${escapeHtml(user.name.split(' ')[0])}</span>
+          </button>
+          <div class="user-dropdown">
+            <a href="/dashboard" data-link>Dashboard</a>
+            <a href="/dashboard?tab=new" data-link>Add Listing</a>
+            <a href="/users/${user.id}" data-link>My Page</a>
+            <a href="/dashboard?tab=profile" data-link>Profile</a>
+            <button type="button" id="logout-btn">Sign Out</button>
+          </div>
+        </div>
+      `;
+      mobileAuthHtml = `
+        <div class="drawer-user">
+          ${avatarInner}
+          <div class="drawer-user-info">
+            <strong>${escapeHtml(user.name)}</strong>
+            <span>${escapeHtml(user.email || '')}</span>
+          </div>
+        </div>
+        <div class="drawer-section-links">
+          <a href="/dashboard" data-link class="${isActive('/dashboard')}">Dashboard</a>
+          <a href="/users/${user.id}" data-link class="${isActive(`/users/${user.id}`)}">My Page</a>
+          <button type="button" id="mobile-logout-btn" class="drawer-logout">Sign Out</button>
+        </div>
+      `;
+    }
   } else {
     accountHtml = `<a href="/login" data-link class="nav-link-plain">Sign In</a>`;
     mobileAuthHtml = `
@@ -129,7 +156,7 @@ export function renderHeader() {
 
       <div class="header-actions">
         ${accountHtml}
-        <a href="${postHref}" data-link class="btn ${!isHome && darkPostPages ? 'btn-dark header-post-dark' : 'btn-yellow'} header-post-btn">POST</a>
+        ${isAdmin ? `<a href="/admin" data-link class="btn ${!isHome && darkPostPages ? 'btn-dark header-post-dark' : 'btn-yellow'} header-post-btn" style="font-size:28px;">ADMIN</a>` : `<a href="${postHref}" data-link class="btn ${!isHome && darkPostPages ? 'btn-dark header-post-dark' : 'btn-yellow'} header-post-btn">POST</a>`}
       </div>
 
       <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Open menu">MENU</button>
@@ -145,9 +172,9 @@ export function renderHeader() {
     bottomNav.setAttribute('aria-label', 'Bottom navigation');
     document.body.appendChild(bottomNav);
   }
-  const acctHref = user ? '/dashboard' : '/login';
-  const acctLabel = user ? 'Account' : 'Sign In';
-  const acctActive = user ? isActive('/dashboard') : isActive('/login') || isActive('/register');
+  const acctHref = isAdmin ? '/admin' : user ? '/dashboard' : '/login';
+  const acctLabel = isAdmin ? 'Admin' : user ? 'Account' : 'Sign In';
+  const acctActive = isAdmin ? isActive('/admin') : user ? isActive('/dashboard') : isActive('/login') || isActive('/register');
   bottomNav.innerHTML = `
     <a href="/" data-link class="bnav-item ${isActive('/')}">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M3 11 12 3l9 8"/><path d="M5 10v11h14V10"/></svg>
@@ -231,7 +258,7 @@ export function renderHeader() {
           .join('')}
       </nav>
 
-      <a href="${postHref}" data-link class="btn btn-dark btn-block drawer-post-btn">POST LISTING</a>
+      ${isAdmin ? '' : `<a href="${postHref}" data-link class="btn btn-dark btn-block drawer-post-btn">POST LISTING</a>`}
 
       <div class="drawer-account">
         ${mobileAuthHtml}

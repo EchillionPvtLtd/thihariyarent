@@ -259,6 +259,7 @@ async function safeUser(u) {
 // =========================================================
 
 app.get('/api/bootstrap', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const [settings, limits, usage, user, locations, stats] = await Promise.all([
     getSettings(db),
     getUserLimits(db, req.user),
@@ -283,6 +284,7 @@ app.get('/api/locations', asyncHandler(async (_req, res) => {
 }));
 
 app.get('/api/banners', asyncHandler(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
   const rows = (
     await db.all('SELECT * FROM ad_banners WHERE is_active = 1 ORDER BY slot ASC, sort_order ASC, id DESC')
   ).map((r) => {
@@ -1496,9 +1498,66 @@ app.post('/api/contact', asyncHandler(async (req, res) => {
 // ADMIN API
 // =========================================================
 
+let cloudinaryUsageCache = { data: null, ts: 0 };
+
+async function getCloudinaryStorageSummary() {
+  const now = Date.now();
+  if (cloudinaryUsageCache.data && now - cloudinaryUsageCache.ts < 60 * 1000) {
+    return cloudinaryUsageCache.data;
+  }
+  const fallback = { configured: isCloudinaryConfigured(), usedBytes: 0, limitBytes: 25 * 1024 * 1024 * 1024, objects: 0, plan: 'Free', error: null };
+  if (!isCloudinaryConfigured()) return fallback;
+  try {
+    const { cloudinary } = require('./cloudinary');
+    const u = await cloudinary.api.usage();
+    const usedBytes = Number(u?.storage?.usage || 0);
+    const limitCredits = Number(u?.credits?.limit || 25);
+    const limitBytes = Math.max(1, limitCredits) * 1024 * 1024 * 1024;
+    const data = {
+      configured: true,
+      usedBytes,
+      limitBytes,
+      objects: Number(u?.objects?.usage ?? u?.resources ?? 0),
+      plan: String(u?.plan || 'Free'),
+      error: null,
+    };
+    cloudinaryUsageCache = { data, ts: now };
+    return data;
+  } catch (err) {
+    return { ...fallback, error: err?.message || 'Unavailable' };
+  }
+}
+
 app.get('/api/admin/overview', requireAdmin, asyncHandler(async (_req, res) => {
-  const [total, v, h, f, u, fs, pa, um, ar, bn, settings] = await Promise.all([
+  const [
+    total,
+    activeCount,
+    v,
+    h,
+    f,
+    u,
+    fs,
+    pa,
+    um,
+    ar,
+    bn,
+    settings,
+    statusRows,
+    viewsRows,
+    areaRows,
+    approvalRows,
+    typeRows,
+    verifiedRow,
+    monthRows,
+    pageCountRow,
+    pageSizeRow,
+    tableCountRow,
+    recentListings,
+    recentMessages,
+    cloudinaryStorage,
+  ] = await Promise.all([
     db.get('SELECT COUNT(*) AS cnt FROM listings'),
+    db.get("SELECT COUNT(*) AS cnt FROM listings WHERE status = 'active'"),
     db.get("SELECT COUNT(*) AS cnt FROM listings WHERE category = 'vehicle'"),
     db.get("SELECT COUNT(*) AS cnt FROM listings WHERE category = 'house'"),
     db.get('SELECT COUNT(*) AS cnt FROM listings WHERE is_featured = 1'),
@@ -1509,10 +1568,108 @@ app.get('/api/admin/overview', requireAdmin, asyncHandler(async (_req, res) => {
     db.get('SELECT COUNT(*) AS cnt FROM areas'),
     db.get('SELECT COUNT(*) AS cnt FROM ad_banners WHERE is_active = 1'),
     getSettings(db),
+    db.all('SELECT status, COUNT(*) AS cnt FROM listings GROUP BY status'),
+    db.all('SELECT category, COALESCE(SUM(views), 0) AS views FROM listings GROUP BY category'),
+    db.all(
+      `SELECT COALESCE(a.name, 'Unassigned') AS name,
+              SUM(CASE WHEN l.category = 'vehicle' THEN 1 ELSE 0 END) AS vehicles,
+              SUM(CASE WHEN l.category = 'house' THEN 1 ELSE 0 END) AS houses,
+              COUNT(*) AS total
+       FROM listings l
+       LEFT JOIN areas a ON a.id = l.area_id
+       GROUP BY l.area_id
+       ORDER BY total DESC, name ASC
+       LIMIT 8`
+    ),
+    db.all('SELECT approval_status, COUNT(*) AS cnt FROM users GROUP BY approval_status'),
+    db.all('SELECT account_type, COUNT(*) AS cnt FROM users GROUP BY account_type'),
+    db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_verified = 1'),
+    db.all(
+      `SELECT strftime('%Y-%m', created_at) AS month,
+              SUM(CASE WHEN category = 'vehicle' THEN 1 ELSE 0 END) AS vehicles,
+              SUM(CASE WHEN category = 'house' THEN 1 ELSE 0 END) AS houses,
+              COUNT(*) AS total
+       FROM listings
+       WHERE created_at IS NOT NULL
+       GROUP BY month
+       ORDER BY month ASC`
+    ),
+    db.get('PRAGMA page_count').catch(() => ({ page_count: 0 })),
+    db.get('PRAGMA page_size').catch(() => ({ page_size: 4096 })),
+    db.get("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").catch(() => ({ cnt: 0 })),
+    db.all(
+      `SELECT l.id, l.title, l.category, l.price, l.price_unit, l.status, l.created_at,
+              a.name AS area_name,
+              (SELECT image_url FROM listing_images li WHERE li.listing_id = l.id ORDER BY li.sort_order ASC, li.id ASC LIMIT 1) AS thumbnail
+       FROM listings l
+       LEFT JOIN areas a ON a.id = l.area_id
+       ORDER BY l.created_at DESC, l.id DESC
+       LIMIT 5`
+    ),
+    db.all(
+      `SELECT id, name, email, subject, message, is_read, created_at
+       FROM contact_messages
+       ORDER BY created_at DESC, id DESC
+       LIMIT 5`
+    ),
+    getCloudinaryStorageSummary(),
   ]);
+
+  const tursoUsedBytes = Number(pageCountRow?.page_count || 0) * Number(pageSizeRow?.page_size || 4096);
+  const tursoLimitBytes = 5 * 1024 * 1024 * 1024;
+
+  const listingsByStatus = { active: 0, rented: 0, pending: 0, hidden: 0 };
+  for (const r of statusRows) {
+    if (r.status in listingsByStatus) listingsByStatus[r.status] = Number(r.cnt || 0);
+  }
+
+  const viewsByCategory = { vehicle: 0, house: 0 };
+  for (const r of viewsRows) {
+    if (r.category in viewsByCategory) viewsByCategory[r.category] = Number(r.views || 0);
+  }
+
+  const usersByApproval = { approved: 0, pending: 0, denied: 0 };
+  for (const r of approvalRows) {
+    if (r.approval_status in usersByApproval) usersByApproval[r.approval_status] = Number(r.cnt || 0);
+  }
+
+  const usersByType = { vehicle: 0, house: 0, both: 0, verified: Number(verifiedRow?.cnt || 0) };
+  for (const r of typeRows) {
+    if (r.account_type === 'vehicle' || r.account_type === 'house' || r.account_type === 'both') {
+      usersByType[r.account_type] = Number(r.cnt || 0);
+    }
+  }
+
+  const monthMap = new Map();
+  for (const r of monthRows) {
+    if (r.month) {
+      monthMap.set(r.month, {
+        vehicles: Number(r.vehicles || 0),
+        houses: Number(r.houses || 0),
+        total: Number(r.total || 0),
+      });
+    }
+  }
+  const listingsByMonth = [];
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const now = new Date();
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const entry = monthMap.get(key) || { vehicles: 0, houses: 0, total: 0 };
+    listingsByMonth.push({
+      month: key,
+      label: `${monthNames[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`,
+      vehicles: entry.vehicles,
+      houses: entry.houses,
+      total: entry.total,
+    });
+  }
+
   res.json({
     counts: {
       totalListings: total.cnt,
+      activeListings: activeCount.cnt,
       vehicles: v.cnt,
       houses: h.cnt,
       featuredListings: f.cnt,
@@ -1522,6 +1679,30 @@ app.get('/api/admin/overview', requireAdmin, asyncHandler(async (_req, res) => {
       unreadMessages: um.cnt,
       areas: ar.cnt,
       banners: bn.cnt,
+    },
+    storage: {
+      turso: {
+        usedBytes: tursoUsedBytes,
+        limitBytes: tursoLimitBytes,
+        tables: Number(tableCountRow?.cnt || 0),
+      },
+      cloudinary: cloudinaryStorage,
+    },
+    recentListings,
+    recentMessages: recentMessages.map((m) => ({ ...m, is_read: Boolean(m.is_read) })),
+    charts: {
+      listingsByCategory: { vehicle: Number(v.cnt || 0), house: Number(h.cnt || 0) },
+      listingsByStatus,
+      viewsByCategory,
+      listingsByArea: areaRows.map((r) => ({
+        name: r.name,
+        vehicles: Number(r.vehicles || 0),
+        houses: Number(r.houses || 0),
+        total: Number(r.total || 0),
+      })),
+      usersByApproval,
+      usersByType,
+      listingsByMonth,
     },
     settings,
   });
@@ -1578,6 +1759,58 @@ app.put('/api/admin/settings', requireAdmin, asyncHandler(async (req, res) => {
     await setSetting(db, key, val);
   }
   res.json({ settings: await getSettings(db) });
+}));
+
+app.post('/api/admin/settings/hero-desktop-image', requireAdmin, (req, res) => {
+  uploadBannerImage.single('image')(req, res, async (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    if (!req.file) return res.status(400).json({ error: 'Please select an image file to upload.' });
+    try {
+      const existing = await db.get('SELECT value FROM settings WHERE key = ?', 'hero_desktop_image');
+      const oldUrl = existing?.value || '';
+      const newUrl = await uploadToCloud(req.file, 'branding');
+      await setSetting(db, 'hero_desktop_image', newUrl);
+      if (oldUrl && oldUrl !== newUrl) await deleteByUrl(oldUrl);
+      res.json({ url: newUrl, settings: await getSettings(db) });
+    } catch (e) {
+      console.error('Upload desktop hero image error:', e);
+      res.status(500).json({ error: e.message || 'Could not upload desktop hero image.' });
+    }
+  });
+});
+
+app.delete('/api/admin/settings/hero-desktop-image', requireAdmin, asyncHandler(async (_req, res) => {
+  const existing = await db.get('SELECT value FROM settings WHERE key = ?', 'hero_desktop_image');
+  const oldUrl = existing?.value || '';
+  await setSetting(db, 'hero_desktop_image', '');
+  if (oldUrl) await deleteByUrl(oldUrl);
+  res.json({ ok: true, settings: await getSettings(db) });
+}));
+
+app.post('/api/admin/settings/hero-mobile-image', requireAdmin, (req, res) => {
+  uploadBannerImage.single('image')(req, res, async (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    if (!req.file) return res.status(400).json({ error: 'Please select an image file to upload.' });
+    try {
+      const existing = await db.get('SELECT value FROM settings WHERE key = ?', 'hero_mobile_image');
+      const oldUrl = existing?.value || '';
+      const newUrl = await uploadToCloud(req.file, 'branding');
+      await setSetting(db, 'hero_mobile_image', newUrl);
+      if (oldUrl && oldUrl !== newUrl) await deleteByUrl(oldUrl);
+      res.json({ url: newUrl, settings: await getSettings(db) });
+    } catch (e) {
+      console.error('Upload mobile hero image error:', e);
+      res.status(500).json({ error: e.message || 'Could not upload mobile hero image.' });
+    }
+  });
+});
+
+app.delete('/api/admin/settings/hero-mobile-image', requireAdmin, asyncHandler(async (_req, res) => {
+  const existing = await db.get('SELECT value FROM settings WHERE key = ?', 'hero_mobile_image');
+  const oldUrl = existing?.value || '';
+  await setSetting(db, 'hero_mobile_image', '');
+  if (oldUrl) await deleteByUrl(oldUrl);
+  res.json({ ok: true, settings: await getSettings(db) });
 }));
 
 app.get('/api/admin/listings', requireAdmin, asyncHandler(async (req, res) => {
@@ -1933,7 +2166,10 @@ app.get('/api/admin/banners', requireAdmin, asyncHandler(async (_req, res) => {
 }));
 
 app.post('/api/admin/banners', requireAdmin, (req, res) => {
-  uploadBannerImage.single('image')(req, res, async (err) => {
+  uploadBannerImage.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'mobile_image', maxCount: 1 },
+  ])(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     try {
       const slot = ['hero-side', 'after-hero', 'after-featured-shops', 'after-featured-listings'].includes(
@@ -1953,16 +2189,20 @@ app.post('/api/admin/banners', requireAdmin, (req, res) => {
       const sortOrder = Number(req.body.sort_order) || 0;
       if (!title) return res.status(400).json({ error: 'Banner title is required.' });
 
-      const imageUrl = req.file ? await uploadToCloud(req.file, 'banners') : '';
+      const desktopFile = req.files?.image?.[0] || null;
+      const mobileFile = req.files?.mobile_image?.[0] || null;
+      const imageUrl = desktopFile ? await uploadToCloud(desktopFile, 'banners') : '';
+      const mobileImageUrl = mobileFile ? await uploadToCloud(mobileFile, 'banners') : '';
       const r = await db.run(
-        `INSERT INTO ad_banners (slot, title, subtitle, cta_text, link_url, image_url, theme, is_active, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ad_banners (slot, title, subtitle, cta_text, link_url, image_url, mobile_image_url, theme, is_active, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         slot,
         title,
         subtitle,
         ctaText,
         linkUrl,
         imageUrl,
+        mobileImageUrl,
         theme,
         isActive,
         sortOrder
@@ -1980,7 +2220,10 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
   const existing = await db.get('SELECT * FROM ad_banners WHERE id = ?', id);
   if (!existing) return res.status(404).json({ error: 'Banner not found.' });
 
-  uploadBannerImage.single('image')(req, res, async (err) => {
+  uploadBannerImage.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'mobile_image', maxCount: 1 },
+  ])(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     try {
       const slot = ['hero-side', 'after-hero', 'after-featured-shops', 'after-featured-listings'].includes(
@@ -2004,20 +2247,34 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
       const sortOrder =
         req.body.sort_order !== undefined ? Number(req.body.sort_order) || 0 : existing.sort_order;
 
+      const desktopFile = req.files?.image?.[0] || null;
+      const mobileFile = req.files?.mobile_image?.[0] || null;
+
       let imageUrl = existing.image_url || '';
       if (req.body.remove_image === '1') {
         await deleteByUrl(imageUrl);
         imageUrl = '';
       }
-      if (req.file) {
-        const newUrl = await uploadToCloud(req.file, 'banners');
+      if (desktopFile) {
+        const newUrl = await uploadToCloud(desktopFile, 'banners');
         if (imageUrl && imageUrl !== newUrl) await deleteByUrl(imageUrl);
         imageUrl = newUrl;
       }
 
+      let mobileImageUrl = existing.mobile_image_url || '';
+      if (req.body.remove_mobile_image === '1') {
+        await deleteByUrl(mobileImageUrl);
+        mobileImageUrl = '';
+      }
+      if (mobileFile) {
+        const newMobUrl = await uploadToCloud(mobileFile, 'banners');
+        if (mobileImageUrl && mobileImageUrl !== newMobUrl) await deleteByUrl(mobileImageUrl);
+        mobileImageUrl = newMobUrl;
+      }
+
       await db.run(
         `UPDATE ad_banners
-         SET slot = ?, title = ?, subtitle = ?, cta_text = ?, link_url = ?, image_url = ?, theme = ?, is_active = ?, sort_order = ?
+         SET slot = ?, title = ?, subtitle = ?, cta_text = ?, link_url = ?, image_url = ?, mobile_image_url = ?, theme = ?, is_active = ?, sort_order = ?
          WHERE id = ?`,
         slot,
         title,
@@ -2025,6 +2282,7 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
         ctaText,
         linkUrl,
         imageUrl,
+        mobileImageUrl,
         theme,
         isActive,
         sortOrder,
@@ -2040,9 +2298,10 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
 
 app.delete('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
-  const existing = await db.get('SELECT image_url FROM ad_banners WHERE id = ?', id);
+  const existing = await db.get('SELECT image_url, mobile_image_url FROM ad_banners WHERE id = ?', id);
   if (existing) {
     await deleteByUrl(existing.image_url);
+    await deleteByUrl(existing.mobile_image_url);
     await db.run('DELETE FROM ad_banners WHERE id = ?', id);
   }
   res.json({ ok: true });
@@ -2140,8 +2399,7 @@ app.get('/listings/:id', asyncHandler(async (req, res) => {
     ? rawImg
     : `${origin}${rawImg.startsWith('/') ? '' : '/'}${rawImg}`;
 
-  const metaTags = [
-    `<title>${escapeHtmlAttr(`${ogTitle} | Thihariya Rent`)}</title>`,
+  const ogMetaTags = [
     `<meta name="description" content="${escapeHtmlAttr(ogDesc)}" />`,
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="Thihariya Rent" />`,
@@ -2156,10 +2414,9 @@ app.get('/listings/:id', asyncHandler(async (req, res) => {
     `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
   ].join('\n  ');
 
-  const html = INDEX_HTML_TEMPLATE.replace(
-    /<title>[\s\S]*?<\/title>\s*<meta name="description"[^>]*>/i,
-    metaTags
-  );
+  const html = INDEX_HTML_TEMPLATE
+    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapeHtmlAttr(`${ogTitle} | Thihariya Rent`)}</title>`)
+    .replace(/<meta\s+name="description"[^>]*>/i, () => ogMetaTags);
   res.type('html').send(html);
 }));
 
@@ -2196,8 +2453,7 @@ app.get('/users/:id', asyncHandler(async (req, res) => {
     ? rawImg
     : `${origin}${rawImg.startsWith('/') ? '' : '/'}${rawImg}`;
 
-  const metaTags = [
-    `<title>${escapeHtmlAttr(`${displayName} | Thihariya Rent`)}</title>`,
+  const ogMetaTags = [
     `<meta name="description" content="${escapeHtmlAttr(ogDesc)}" />`,
     `<meta property="og:type" content="profile" />`,
     `<meta property="og:site_name" content="Thihariya Rent" />`,
@@ -2212,10 +2468,9 @@ app.get('/users/:id', asyncHandler(async (req, res) => {
     `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
   ].join('\n  ');
 
-  const html = INDEX_HTML_TEMPLATE.replace(
-    /<title>[\s\S]*?<\/title>\s*<meta name="description"[^>]*>/i,
-    metaTags
-  );
+  const html = INDEX_HTML_TEMPLATE
+    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapeHtmlAttr(`${displayName} | Thihariya Rent`)}</title>`)
+    .replace(/<meta\s+name="description"[^>]*>/i, () => ogMetaTags);
   res.type('html').send(html);
 }));
 

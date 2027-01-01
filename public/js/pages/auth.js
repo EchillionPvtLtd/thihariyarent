@@ -62,7 +62,7 @@ const FIREBASE_SIGNUP_FALLBACK_CODES = new Set([
 
 export function renderLogin(root) {
   if (state.user) {
-    navigate('/dashboard');
+    navigate(state.user.role === 'admin' ? '/admin' : '/dashboard');
     return;
   }
 
@@ -172,7 +172,7 @@ export function renderLogin(root) {
 
 export function renderRegister(root) {
   if (state.user) {
-    navigate('/dashboard');
+    navigate(state.user.role === 'admin' ? '/admin' : '/dashboard');
     return;
   }
 

@@ -1,5 +1,5 @@
 import { PHONE_MEDIA } from './api.js';
-import { refreshBootstrap, setRouter, interceptLinks } from './state.js';
+import { refreshBootstrap, setRouter, interceptLinks, state } from './state.js';
 import { renderHeader, renderFooter } from './components/header.js';
 import { initCustomSelect } from './components/customSelect.js';
 import { renderHome } from './pages/home.js';
@@ -16,11 +16,13 @@ async function route() {
   const root = document.getElementById('app-root');
   if (!root) return;
 
-  renderHeader();
-  renderFooter();
-
   const path = location.pathname;
   const params = new URLSearchParams(location.search);
+  const isAdminRoute = path === '/admin' || (path === '/dashboard' && state.user && state.user.role === 'admin');
+  document.body.classList.toggle('is-admin-page', isAdminRoute);
+
+  renderHeader();
+  renderFooter();
 
   if (path === '/' || path === '') {
     document.title = 'Thihariya Rent | Vehicles & Properties for Rent';
@@ -60,6 +62,12 @@ async function route() {
     return;
   }
   if (path === '/dashboard') {
+    if (state.user && state.user.role === 'admin') {
+      history.replaceState({}, '', '/admin');
+      document.title = 'Admin Panel | Thihariya Rent';
+      await renderAdmin(root, new URLSearchParams());
+      return;
+    }
     document.title = 'My Dashboard | Thihariya Rent';
     await renderDashboard(root, params);
     return;
