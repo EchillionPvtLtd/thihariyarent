@@ -22,11 +22,13 @@ export async function renderUserProfileView(
     ownerMode = false,
     ownerSection = 'listings',
     ownerBodyHtml = '',
+    ownerListings = null,
     onOwnerSectionChange = null,
     onOwnerAddListing = null,
     onOwnerEditProfile = null,
     onOwnerSignOut = null,
     onOwnerUpload = null,
+    onOwnerStatusChange = null,
     cachedData = null,
     onLoaded = null,
     onMounted = null,
@@ -56,7 +58,7 @@ export async function renderUserProfileView(
   if (!root.isConnected) return;
 
   const u = data.user;
-  const listings = data.listings || [];
+  const listings = ownerMode && Array.isArray(ownerListings) ? ownerListings : data.listings || [];
   const vehicles = listings.filter((l) => l.category === 'vehicle');
   const houses = listings.filter((l) => l.category === 'house');
   const acctType = ['vehicle', 'house', 'both'].includes(u.account_type) ? u.account_type : 'both';
@@ -167,12 +169,43 @@ export async function renderUserProfileView(
         `
         : '';
 
+    const renderOwnerStatusBar = (l) => {
+      const cur = l.status || 'active';
+      const toneCls =
+        cur === 'active'
+          ? 'is-active'
+          : cur === 'rented'
+          ? 'is-rented'
+          : cur === 'pending'
+          ? 'is-pending'
+          : 'is-hidden';
+      if (cur === 'pending' && state.user?.role !== 'admin') {
+        return `<div class="fb-owner-card-status"><span class="fb-owner-status-lbl">Status</span><span class="badge badge-yellow">Pending</span></div>`;
+      }
+      return `
+        <div class="fb-owner-card-status">
+          <span class="fb-owner-status-lbl">Status</span>
+          <select class="select dash-status-select ${toneCls}" data-owner-card-status="${l.id}" aria-label="Change status for ${escapeHtml(l.title)}">
+            <option value="active" ${cur === 'active' ? 'selected' : ''}>Available</option>
+            <option value="rented" ${cur === 'rented' ? 'selected' : ''}>Rented</option>
+            <option value="hidden" ${cur === 'hidden' ? 'selected' : ''}>Hidden</option>
+          </select>
+        </div>
+      `;
+    };
+
     const listingsBody = `
       ${filterPillsHtml}
       <div class="listings-grid">
         ${
           shown.length
-            ? shown.map(renderListingCard).join('')
+            ? shown
+                .map((l) =>
+                  ownerMode
+                    ? `<div class="fb-owner-card" data-owner-card-id="${l.id}">${renderListingCard(l)}${renderOwnerStatusBar(l)}</div>`
+                    : renderListingCard(l)
+                )
+                .join('')
             : `<div class="fb-empty-state" style="grid-column:1/-1">
                 <div class="fb-empty-icon" aria-hidden="true">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square"><rect x="3" y="4" width="18" height="16"/><path d="M3 15l5-5 4 4 3-3 6 6"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/></svg>
@@ -298,6 +331,45 @@ export async function renderUserProfileView(
         }
       });
     }
+
+    root.querySelectorAll('[data-owner-card-status]').forEach((sel) => {
+      let prev = sel.value;
+      const applyTone = (val) => {
+        sel.classList.remove('is-active', 'is-rented', 'is-pending', 'is-hidden');
+        sel.classList.add(
+          val === 'active' ? 'is-active' : val === 'rented' ? 'is-rented' : val === 'pending' ? 'is-pending' : 'is-hidden'
+        );
+      };
+      sel.addEventListener('change', async () => {
+        const id = Number(sel.dataset.ownerCardStatus);
+        const next = sel.value;
+        applyTone(next);
+        sel.disabled = true;
+        try {
+          if (onOwnerStatusChange) await onOwnerStatusChange(id, next);
+          const item = listings.find((x) => x.id === id);
+          if (item) item.status = next;
+          prev = next;
+          const media = sel.closest('.fb-owner-card')?.querySelector('.card-media');
+          if (media) {
+            media.querySelector('.tag')?.remove();
+            if (next === 'rented') {
+              media.insertAdjacentHTML('beforeend', `<span class="tag tag-red">Rented</span>`);
+            } else if (next === 'hidden') {
+              media.insertAdjacentHTML('beforeend', `<span class="tag tag-dark">Hidden</span>`);
+            } else if (item?.is_featured) {
+              media.insertAdjacentHTML('beforeend', `<span class="tag tag-yellow">Featured</span>`);
+            }
+          }
+        } catch (err) {
+          sel.value = prev;
+          applyTone(prev);
+          toast(err.message || 'Could not update status.', 'error');
+        } finally {
+          sel.disabled = false;
+        }
+      });
+    });
 
     if (onMounted) onMounted(root);
   }

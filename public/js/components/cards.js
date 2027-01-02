@@ -15,6 +15,7 @@ export function renderListingCard(listing) {
 
   let badge = '';
   if (listing.status === 'rented') badge = `<span class="tag tag-red">Rented</span>`;
+  else if (listing.status === 'hidden') badge = `<span class="tag tag-dark">Hidden</span>`;
   else if (listing.is_featured) badge = `<span class="tag tag-yellow">Featured</span>`;
 
   return `

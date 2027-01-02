@@ -812,9 +812,20 @@ export async function renderDashboard(root, params) {
         ownerMode: true,
         ownerSection,
         ownerBodyHtml,
+        ownerListings: myListings,
         cachedData: publicData,
         onLoaded: (d) => {
           publicData = d;
+        },
+        onOwnerStatusChange: async (id, next) => {
+          await apiRequest(`/api/listings/${id}/status`, {
+            method: 'PATCH',
+            body: { status: next },
+          });
+          const item = myListings.find((l) => l.id === id);
+          if (item) item.status = next;
+          publicData = null;
+          toast(`Status changed to ${next === 'active' ? 'Available' : next === 'rented' ? 'Rented' : 'Hidden'}.`);
         },
         onOwnerSectionChange: (sec) => {
           activeTab = sec === 'manage' ? 'listings' : sec === 'about' ? 'about' : 'public';

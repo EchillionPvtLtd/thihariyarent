@@ -2812,6 +2812,11 @@ button {
   color: #fff;
 }
 
+.tag-dark {
+  background: #374151;
+  color: #fff;
+}
+
 .ld-main-img .tag {
   font-size: 14px;
   font-weight: 800;
@@ -4649,7 +4654,7 @@ body.is-map-page .map-page-bar {
 .reg-submit-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 16px;
   flex-wrap: wrap;
   margin-top: 8px;
@@ -4660,6 +4665,7 @@ body.is-map-page .map-page-bar {
 .reg-submit-actions {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 16px;
   flex-wrap: wrap;
 }
@@ -5594,6 +5600,37 @@ table.data-table tr:last-child td {
 .dash-m-actions .dash-status-select {
   flex: 1 1 120px;
   min-height: 36px;
+}
+
+.fb-owner-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.fb-owner-card-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #ffffff;
+  border-top: 1px solid var(--line);
+}
+
+.fb-owner-status-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.fb-owner-card-status .dash-status-select {
+  flex: 1;
+  min-width: 0;
+  max-width: 150px;
+  min-height: 32px;
+  padding: 4px 26px 4px 8px;
 }
 
 /* About / Contact */

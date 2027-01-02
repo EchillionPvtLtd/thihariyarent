@@ -80,7 +80,7 @@ export async function renderListingDetail(root, listingId) {
       ];
 
   const cleanSpecs = specRows.filter(([, v]) => v && String(v).trim() && v !== '—' && v !== '-');
-  const canEdit = state.user && (state.user.role === 'admin' || state.user.id === listing.user_id);
+  const canEdit = Boolean(state.user && state.user.role !== 'admin' && state.user.id === listing.user_id);
 
   let statusTag = '';
   if (listing.status === 'rented') statusTag = `<span class="tag tag-red">Rented</span>`;

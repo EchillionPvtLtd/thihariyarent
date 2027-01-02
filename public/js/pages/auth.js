@@ -502,7 +502,7 @@ export function renderRegister(root) {
             </div>
           </div>
 
-          <div class="reg-submit-row" style="justify-content:flex-end;">
+          <div class="reg-submit-row">
             <div class="reg-submit-actions">
               <button type="submit" class="btn btn-yellow btn-lg" id="reg-submit">${pending ? 'Complete Sign Up' : 'Sign Up with Email'}</button>
               <span style="font-size:13px;color:var(--muted);">
