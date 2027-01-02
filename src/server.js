@@ -2082,23 +2082,47 @@ app.put('/api/admin/password', requireAdmin, loginIpLimiter, asyncHandler(async 
   res.json({ ok: true, message: 'Password updated successfully.' });
 }));
 
+function normalizeHeroSlideEntry(item) {
+  if (typeof item === 'string') {
+    const url = sanitizeHttpUrl(item);
+    return url ? { url, line1: '', line2: '', line3: '', show_text: null, theme: '' } : null;
+  }
+  if (!item || typeof item !== 'object') return null;
+  const url = sanitizeHttpUrl(item.url);
+  if (!url) return null;
+  const showRaw = item.show_text;
+  const showText =
+    showRaw === true || showRaw === '1' || showRaw === 1
+      ? true
+      : showRaw === false || showRaw === '0' || showRaw === 0
+      ? false
+      : null;
+  const theme = item.theme === 'dark' || item.theme === 'light' ? item.theme : '';
+  return {
+    url,
+    line1: String(item.line1 || '').trim().slice(0, 60),
+    line2: String(item.line2 || '').trim().slice(0, 60),
+    line3: String(item.line3 || '').trim().slice(0, 60),
+    show_text: showText,
+    theme,
+  };
+}
+
 function parseHeroSlidesList(rawJson, legacyUrl) {
   let list = [];
   if (rawJson) {
     try {
       const parsed = JSON.parse(rawJson);
       if (Array.isArray(parsed)) {
-        list = parsed
-          .map((u) => sanitizeHttpUrl(u))
-          .filter(Boolean);
+        list = parsed.map(normalizeHeroSlideEntry).filter(Boolean);
       }
     } catch {
       list = [];
     }
   }
   if (!list.length && legacyUrl) {
-    const safe = sanitizeHttpUrl(legacyUrl);
-    if (safe) list.push(safe);
+    const entry = normalizeHeroSlideEntry(legacyUrl);
+    if (entry) list.push(entry);
   }
   return list.slice(0, 10);
 }
@@ -2114,9 +2138,12 @@ async function readHeroSlides(variant) {
 }
 
 async function saveHeroSlides(variant, list) {
-  const clean = (Array.isArray(list) ? list : []).slice(0, 10);
+  const clean = (Array.isArray(list) ? list : [])
+    .map(normalizeHeroSlideEntry)
+    .filter(Boolean)
+    .slice(0, 10);
   await setSetting(db, `hero_${variant}_images`, JSON.stringify(clean));
-  await setSetting(db, `hero_${variant}_image`, clean[0] || '');
+  await setSetting(db, `hero_${variant}_image`, clean[0]?.url || '');
   invalidatePublicCache('settings');
   return clean;
 }
@@ -2136,7 +2163,8 @@ for (const variant of ['desktop', 'mobile']) {
         for (const f of files) {
           uploaded.push(await uploadToCloud(f, 'branding'));
         }
-        const next = await saveHeroSlides(variant, [...current, ...uploaded]);
+        const addedEntries = uploaded.map((url) => normalizeHeroSlideEntry(url)).filter(Boolean);
+        const next = await saveHeroSlides(variant, [...current, ...addedEntries]);
         res.status(201).json({ images: next, settings: await getSettings(db) });
       } catch (e) {
         for (const u of uploaded) await deleteByUrl(u);
@@ -2146,15 +2174,35 @@ for (const variant of ['desktop', 'mobile']) {
     });
   });
 
+  app.put(`/api/admin/settings/hero-${variant}-images/meta`, requireAdmin, asyncHandler(async (req, res) => {
+    const targetUrl = sanitizeHttpUrl(req.body?.url || '');
+    if (!targetUrl) return res.status(400).json({ error: 'Slide URL is required.' });
+    const current = await readHeroSlides(variant);
+    const idx = current.findIndex((s) => s.url === targetUrl);
+    if (idx === -1) return res.status(404).json({ error: 'Slide not found.' });
+    const updated = normalizeHeroSlideEntry({
+      url: targetUrl,
+      line1: req.body?.line1 ?? '',
+      line2: req.body?.line2 ?? '',
+      line3: req.body?.line3 ?? '',
+      show_text: req.body?.show_text === '' || req.body?.show_text === undefined ? null : req.body.show_text,
+      theme: req.body?.theme ?? '',
+    });
+    const next = current.slice();
+    next[idx] = updated;
+    const saved = await saveHeroSlides(variant, next);
+    res.json({ images: saved, settings: await getSettings(db) });
+  }));
+
   app.put(`/api/admin/settings/hero-${variant}-images/order`, requireAdmin, asyncHandler(async (req, res) => {
     const urls = Array.isArray(req.body?.urls) ? req.body.urls.map((u) => sanitizeHttpUrl(u)).filter(Boolean) : null;
     if (!urls) return res.status(400).json({ error: 'Invalid slide order payload.' });
     const current = await readHeroSlides(variant);
-    const currentSet = new Set(current);
-    if (urls.length !== current.length || !urls.every((u) => currentSet.has(u))) {
+    const byUrl = new Map(current.map((s) => [s.url, s]));
+    if (urls.length !== current.length || !urls.every((u) => byUrl.has(u))) {
       return res.status(400).json({ error: 'Slide order must match existing slides.' });
     }
-    const next = await saveHeroSlides(variant, urls);
+    const next = await saveHeroSlides(variant, urls.map((u) => byUrl.get(u)));
     res.json({ images: next, settings: await getSettings(db) });
   }));
 
@@ -2162,10 +2210,10 @@ for (const variant of ['desktop', 'mobile']) {
     const targetUrl = sanitizeHttpUrl(req.body?.url || req.query?.url || '');
     if (!targetUrl) return res.status(400).json({ error: 'Slide URL is required.' });
     const current = await readHeroSlides(variant);
-    if (!current.includes(targetUrl)) {
+    if (!current.some((s) => s.url === targetUrl)) {
       return res.status(404).json({ error: 'Slide not found.' });
     }
-    const next = await saveHeroSlides(variant, current.filter((u) => u !== targetUrl));
+    const next = await saveHeroSlides(variant, current.filter((s) => s.url !== targetUrl));
     await deleteByUrl(targetUrl);
     res.json({ ok: true, images: next, settings: await getSettings(db) });
   }));

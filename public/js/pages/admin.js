@@ -851,19 +851,37 @@ export async function renderAdmin(root, params) {
       }
     });
 
+    const normalizeSlideObj = (item) => {
+      if (typeof item === 'string' && item.trim()) {
+        return { url: item.trim(), line1: '', line2: '', line3: '', show_text: null, theme: '' };
+      }
+      if (item && typeof item === 'object' && typeof item.url === 'string' && item.url.trim()) {
+        return {
+          url: item.url.trim(),
+          line1: String(item.line1 || ''),
+          line2: String(item.line2 || ''),
+          line3: String(item.line3 || ''),
+          show_text: item.show_text === true ? true : item.show_text === false ? false : null,
+          theme: item.theme === 'dark' || item.theme === 'light' ? item.theme : '',
+        };
+      }
+      return null;
+    };
+
     const readSlidesFromSettings = (settingsObj, variant) => {
       const raw = settingsObj?.[`hero_${variant}_images`];
       let arr = [];
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) arr = parsed.filter((u) => typeof u === 'string' && u.trim());
+          if (Array.isArray(parsed)) arr = parsed.map(normalizeSlideObj).filter(Boolean);
         } catch {
           arr = [];
         }
       }
       if (!arr.length && settingsObj?.[`hero_${variant}_image`]) {
-        arr = [settingsObj[`hero_${variant}_image`]];
+        const single = normalizeSlideObj(settingsObj[`hero_${variant}_image`]);
+        if (single) arr = [single];
       }
       return arr;
     };
@@ -875,6 +893,88 @@ export async function renderAdmin(root, params) {
       const alertBox = document.getElementById('admin-settings-alert');
       let slides = readSlidesFromSettings(s, variant);
 
+      const openSlideTextModal = (idx) => {
+        const slide = slides[idx];
+        if (!slide) return;
+        const curShow = slide.show_text === true ? '1' : slide.show_text === false ? '0' : '';
+        const defL1 = state.settings?.hero_text_line1 || 'RENT VEHICLES';
+        const defL2 = state.settings?.hero_text_line2 || '& PROPERTIES';
+        const defL3 = state.settings?.hero_text_line3 || 'IN THIHARIYA & NEARBY';
+        openModal({
+          title: `Edit ${label} Slide #${idx + 1} Text`,
+          maxWidth: 480,
+          bodyHtml: `
+            <form id="slide-meta-form">
+              <div style="margin-bottom:12px;background:#141414;border:1px solid var(--line);height:110px;overflow:hidden;">
+                <img src="${escapeHtml(slide.url)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />
+              </div>
+              <div class="field">
+                <label>Line 1 (Bold Display)</label>
+                <input name="line1" class="input" maxlength="60" value="${escapeHtml(slide.line1 || '')}" placeholder="Default: ${escapeHtml(defL1)}" />
+              </div>
+              <div class="field">
+                <label>Line 2 (Bold Display)</label>
+                <input name="line2" class="input" maxlength="60" value="${escapeHtml(slide.line2 || '')}" placeholder="Default: ${escapeHtml(defL2)}" />
+              </div>
+              <div class="field">
+                <label>Line 3 (Subtitle)</label>
+                <input name="line3" class="input" maxlength="60" value="${escapeHtml(slide.line3 || '')}" placeholder="Default: ${escapeHtml(defL3)}" />
+              </div>
+              <div class="form-grid-2">
+                <div class="field">
+                  <label>Text Visibility</label>
+                  <select name="show_text" class="select">
+                    <option value="" ${curShow === '' ? 'selected' : ''}>Use global default</option>
+                    <option value="1" ${curShow === '1' ? 'selected' : ''}>Show text on this slide</option>
+                    <option value="0" ${curShow === '0' ? 'selected' : ''}>Hide text on this slide</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Text Color</label>
+                  <select name="theme" class="select">
+                    <option value="" ${!slide.theme ? 'selected' : ''}>Use global default</option>
+                    <option value="dark" ${slide.theme === 'dark' ? 'selected' : ''}>Black text (light bg)</option>
+                    <option value="light" ${slide.theme === 'light' ? 'selected' : ''}>White text (dark bg)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-hint">Leave any text line blank to inherit the default hero text from Settings.</div>
+            </form>
+          `,
+          footerHtml: `
+            <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+            <button type="button" class="btn btn-yellow" id="save-slide-meta-btn">Save Slide Text</button>
+          `,
+          onMount: (backdrop) => {
+            const form = backdrop.querySelector('#slide-meta-form');
+            const saveBtn = backdrop.querySelector('#save-slide-meta-btn');
+            saveBtn?.addEventListener('click', async () => {
+              const fd = new FormData(form);
+              const payload = {
+                url: slide.url,
+                line1: String(fd.get('line1') || '').trim(),
+                line2: String(fd.get('line2') || '').trim(),
+                line3: String(fd.get('line3') || '').trim(),
+                show_text: String(fd.get('show_text') || ''),
+                theme: String(fd.get('theme') || ''),
+              };
+              await runAction(saveBtn, async () => {
+                const data = await apiRequest(`/api/admin/settings/hero-${variant}-images/meta`, {
+                  method: 'PUT',
+                  body: payload,
+                });
+                slides = (data.images || []).map(normalizeSlideObj).filter(Boolean);
+                await refreshBootstrap();
+                backdrop.remove();
+                paint();
+                showAlert(alertBox, `${label} slide #${idx + 1} text saved.`, 'success');
+                toast('Slide text updated.');
+              });
+            });
+          },
+        });
+      };
+
       const paint = () => {
         if (!stripEl) return;
         if (!slides.length) {
@@ -883,33 +983,45 @@ export async function renderAdmin(root, params) {
               <img src="${escapeHtml(defaultSrc)}" alt="Default ${escapeHtml(label)}" />
               <span class="adm-hero-slide-idx">Default</span>
             </div>
-            <span class="adm-muted" style="font-size:12.5px;">Using built-in background. Upload 1 or more images to replace or auto-swipe.</span>
+            <span class="adm-muted" style="font-size:12.5px;">Using built-in background. Upload 1 or more images to replace, add custom text per slide, or auto-swipe.</span>
           `;
           return;
         }
         stripEl.innerHTML = slides
-          .map(
-            (url, idx) => `
+          .map((slide, idx) => {
+            const hasCustom = Boolean(slide.line1 || slide.line2 || slide.line3 || slide.theme);
+            const tagHtml =
+              slide.show_text === false
+                ? `<span class="adm-hero-slide-tag is-hidden">Hidden</span>`
+                : hasCustom
+                ? `<span class="adm-hero-slide-tag">Custom</span>`
+                : '';
+            return `
             <div class="adm-hero-slide">
-              <img src="${escapeHtml(url)}" alt="${escapeHtml(label)} slide ${idx + 1}" />
+              <img src="${escapeHtml(slide.url)}" alt="${escapeHtml(label)} slide ${idx + 1}" />
               <span class="adm-hero-slide-idx">#${idx + 1}</span>
+              ${tagHtml}
               <div class="adm-hero-slide-actions">
+                <button type="button" class="is-text-btn" data-edit-slide="${idx}" title="Edit slide text">Text</button>
                 <button type="button" data-mv-prev="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move left">&larr;</button>
                 <button type="button" data-mv-next="${idx}" ${idx === slides.length - 1 ? 'disabled' : ''} title="Move right">&rarr;</button>
                 <button type="button" data-rm-slide="${idx}" class="is-danger" title="Remove slide">&times;</button>
               </div>
             </div>
-          `
-          )
+          `;
+          })
           .join('');
 
+        stripEl.querySelectorAll('[data-edit-slide]').forEach((b) => {
+          b.addEventListener('click', () => openSlideTextModal(Number(b.dataset.editSlide)));
+        });
         stripEl.querySelectorAll('[data-mv-prev]').forEach((b) => {
           b.addEventListener('click', async () => {
             const idx = Number(b.dataset.mvPrev);
             if (idx <= 0) return;
             const next = slides.slice();
             [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-            await saveOrder(next, b);
+            await saveOrder(next.map((x) => x.url), b);
           });
         });
         stripEl.querySelectorAll('[data-mv-next]').forEach((b) => {
@@ -918,13 +1030,13 @@ export async function renderAdmin(root, params) {
             if (idx >= slides.length - 1) return;
             const next = slides.slice();
             [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-            await saveOrder(next, b);
+            await saveOrder(next.map((x) => x.url), b);
           });
         });
         stripEl.querySelectorAll('[data-rm-slide]').forEach((b) => {
           b.addEventListener('click', async () => {
             const idx = Number(b.dataset.rmSlide);
-            const targetUrl = slides[idx];
+            const targetUrl = slides[idx]?.url;
             if (!targetUrl) return;
             const ok = await confirmAction({
               title: `Remove ${label} Slide`,
@@ -939,7 +1051,7 @@ export async function renderAdmin(root, params) {
                 method: 'DELETE',
                 body: { url: targetUrl },
               });
-              slides = data.images || [];
+              slides = (data.images || []).map(normalizeSlideObj).filter(Boolean);
               await refreshBootstrap();
               paint();
               showAlert(alertBox, `${label} slide removed.`, 'success');
@@ -956,7 +1068,7 @@ export async function renderAdmin(root, params) {
             method: 'PUT',
             body: { urls: nextUrls },
           });
-          slides = data.images || nextUrls;
+          slides = (data.images || []).map(normalizeSlideObj).filter(Boolean);
           await refreshBootstrap();
           paint();
           toast('Slide order updated.');
@@ -983,7 +1095,7 @@ export async function renderAdmin(root, params) {
             method: 'POST',
             body: fd,
           });
-          slides = data.images || [];
+          slides = (data.images || []).map(normalizeSlideObj).filter(Boolean);
           fileEl.value = '';
           await refreshBootstrap();
           paint();

@@ -13,38 +13,93 @@ export async function renderHome(root) {
       ? s.replace(/['"\\()]/g, '')
       : '';
   };
+  const normalizeSlide = (raw) => {
+    if (typeof raw === 'string') {
+      const url = safeHeroUrl(raw);
+      return url ? { url, line1: '', line2: '', line3: '', show_text: null, theme: '' } : null;
+    }
+    if (raw && typeof raw === 'object') {
+      const url = safeHeroUrl(raw.url);
+      if (!url) return null;
+      return {
+        url,
+        line1: String(raw.line1 || '').trim(),
+        line2: String(raw.line2 || '').trim(),
+        line3: String(raw.line3 || '').trim(),
+        show_text: raw.show_text === true ? true : raw.show_text === false ? false : null,
+        theme: raw.theme === 'dark' || raw.theme === 'light' ? raw.theme : '',
+      };
+    }
+    return null;
+  };
   const getHeroSlides = (variant, fallbackUrl) => {
     let arr = [];
     const rawArr = settings[`hero_${variant}_images`];
     if (rawArr) {
       try {
         const parsed = JSON.parse(rawArr);
-        if (Array.isArray(parsed)) arr = parsed.map(safeHeroUrl).filter(Boolean);
+        if (Array.isArray(parsed)) arr = parsed.map(normalizeSlide).filter(Boolean);
       } catch {
         arr = [];
       }
     }
     if (!arr.length) {
-      const single = safeHeroUrl(settings[`hero_${variant}_image`]);
+      const single = normalizeSlide(settings[`hero_${variant}_image`]);
       if (single) arr = [single];
     }
-    return arr.length ? arr : [fallbackUrl];
+    return arr.length ? arr : [normalizeSlide(fallbackUrl)];
   };
 
   const desktopSlides = getHeroSlides('desktop', '/images/hero-banner.jpg');
   const mobileSlides = getHeroSlides('mobile', '/images/hero-mobile-banner.jpg?v=14');
-  const showHeroOverlayText = settings.hero_show_overlay_text !== '0';
-  const heroLine1 = String(settings.hero_text_line1 ?? '').trim() || 'RENT VEHICLES';
-  const heroLine2 = String(settings.hero_text_line2 ?? '').trim() || '& PROPERTIES';
-  const heroLine3 = String(settings.hero_text_line3 ?? '').trim() || 'IN THIHARIYA & NEARBY';
-  const mobTextTheme = settings.hero_mobile_text_theme === 'light' ? 'light' : 'dark';
-  const deskTextTheme = settings.hero_desktop_text_theme === 'dark' ? 'dark' : 'light';
+  const defaultShowText = settings.hero_show_overlay_text !== '0';
+  const defaultLine1 = String(settings.hero_text_line1 ?? '').trim() || 'RENT VEHICLES';
+  const defaultLine2 = String(settings.hero_text_line2 ?? '').trim() || '& PROPERTIES';
+  const defaultLine3 = String(settings.hero_text_line3 ?? '').trim() || 'IN THIHARIYA & NEARBY';
+  const defaultMobTheme = settings.hero_mobile_text_theme === 'light' ? 'light' : 'dark';
+  const defaultDeskTheme = settings.hero_desktop_text_theme === 'dark' ? 'dark' : 'light';
   const hasCustomMob = Boolean(settings.hero_mobile_image || settings.hero_mobile_images);
 
-  const renderSliderTrack = (slides, cls, id) => `
+  const resolveCopy = (slide, variant) => {
+    const defTheme = variant === 'mobile' ? defaultMobTheme : defaultDeskTheme;
+    return {
+      line1: slide?.line1 || defaultLine1,
+      line2: slide?.line2 || defaultLine2,
+      line3: slide?.line3 || defaultLine3,
+      showText: slide?.show_text === null || slide?.show_text === undefined ? defaultShowText : Boolean(slide.show_text),
+      theme: slide?.theme === 'dark' || slide?.theme === 'light' ? slide.theme : defTheme,
+    };
+  };
+
+  const firstDesk = resolveCopy(desktopSlides[0], 'desktop');
+  const firstMob = resolveCopy(mobileSlides[0], 'mobile');
+
+  const renderOverlayInner = (copy) => `
+    <span class="hero-ov-line">${escapeHtml(copy.line1)}</span>
+    <span class="hero-ov-line">${escapeHtml(copy.line2)}</span>
+    <span class="hero-ov-sub">${escapeHtml(copy.line3)}</span>
+    <span class="hero-ov-bar" aria-hidden="true"></span>
+  `;
+
+  const renderSliderTrack = (slides, cls, id, variant) => `
     <div class="hero-bg-slider ${cls}" id="${id}" aria-hidden="true">
       <div class="hero-bg-track">
-        ${slides.map((url) => `<div class="hero-bg-slide"><img src="${escapeHtml(url)}" alt="" decoding="async" /></div>`).join('')}
+        ${slides
+          .map((slide) => {
+            if (variant !== 'mobile') {
+              return `<div class="hero-bg-slide"><img src="${escapeHtml(slide.url)}" alt="" decoding="async" /></div>`;
+            }
+            const c = resolveCopy(slide, 'mobile');
+            return `<div class="hero-bg-slide is-mob-theme-${c.theme}">
+              <img src="${escapeHtml(slide.url)}" alt="" decoding="async" />
+              ${
+                c.showText
+                  ? `<div class="hero-overlay-copy hero-mob-slide-copy">${renderOverlayInner(c)}</div>`
+                  : ''
+              }
+            </div>`;
+          })
+          .join('')}
       </div>
     </div>
     ${
@@ -72,20 +127,13 @@ export async function renderHome(root) {
     <div class="fold-screen">
       <section class="hero">
         <div class="container hero-inner">
-          <div class="hero-main hero-desk-${deskTextTheme}">
-            ${renderSliderTrack(desktopSlides, 'hero-desk-slider', 'hero-desk-slider')}
-            <div class="hero-photo-box hero-mob-${mobTextTheme}${hasCustomMob ? ' has-custom-bg' : ''}">
-              ${renderSliderTrack(mobileSlides, 'hero-mob-slider', 'hero-mob-slider')}
-              ${
-                showHeroOverlayText
-                  ? `<h1 class="hero-title hero-overlay-copy">
-                      <span class="hero-ov-line">${escapeHtml(heroLine1)}</span>
-                      <span class="hero-ov-line">${escapeHtml(heroLine2)}</span>
-                      <span class="hero-ov-sub">${escapeHtml(heroLine3)}</span>
-                      <span class="hero-ov-bar" aria-hidden="true"></span>
-                    </h1>`
-                  : `<h1 class="sr-only">${escapeHtml(settings.hero_title || `${heroLine1} ${heroLine2} ${heroLine3}`)}</h1>`
-              }
+          <div class="hero-main hero-desk-${firstDesk.theme}" id="hero-desk-main">
+            ${renderSliderTrack(desktopSlides, 'hero-desk-slider', 'hero-desk-slider', 'desktop')}
+            <h1 id="hero-desk-overlay" class="hero-title hero-overlay-copy hero-desk-only-copy${firstDesk.showText ? '' : ' is-copy-hidden'}">
+              ${renderOverlayInner(firstDesk)}
+            </h1>
+            <div class="hero-photo-box hero-mob-${firstMob.theme}${hasCustomMob ? ' has-custom-bg' : ''}">
+              ${renderSliderTrack(mobileSlides, 'hero-mob-slider', 'hero-mob-slider', 'mobile')}
               <span class="hero-corner-cut hero-corner-cut-l" aria-hidden="true"></span>
               <span class="hero-corner-cut hero-corner-cut-r" aria-hidden="true"></span>
               <a href="/about" data-link class="hero-corner-btn hero-corner-about" aria-label="About us" title="About">
@@ -571,62 +619,7 @@ export async function renderHome(root) {
   function switchMode(mode) {
     state.homeMode = mode === 'house' ? 'house' : 'vehicle';
     document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.homeMode));
-    const reduceMotionGlobal = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const initHeroBgSlider = (id, count) => {
-    if (count <= 1) return;
-    const slider = document.getElementById(id);
-    const track = slider?.querySelector('.hero-bg-track');
-    const dotsWrap = document.getElementById(`${id}-dots`);
-    if (!slider || !track) return;
-    let idx = 0;
-    let timer = null;
-    let resumeTimer = null;
-    let touchStartX = null;
-
-    const go = (next) => {
-      idx = ((next % count) + count) % count;
-      track.style.transform = `translate3d(-${idx * 100}%, 0, 0)`;
-      dotsWrap?.querySelectorAll('.hero-bg-dot').forEach((d, i) => d.classList.toggle('active', i === idx));
-    };
-    const stop = () => {
-      if (timer) { clearInterval(timer); timer = null; }
-      if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
-    };
-    const start = () => {
-      stop();
-      if (reduceMotionGlobal) return;
-      timer = setInterval(() => {
-        if (!slider.isConnected) { stop(); return; }
-        go(idx + 1);
-      }, 4200);
-    };
-    const pause = () => {
-      stop();
-      resumeTimer = setTimeout(() => { if (slider.isConnected) start(); }, 4800);
-    };
-
-    dotsWrap?.querySelectorAll('.hero-bg-dot').forEach((dot) => {
-      dot.addEventListener('click', () => { go(Number(dot.dataset.hidx)); pause(); });
-    });
-    const touchTarget = slider.parentElement || slider;
-    touchTarget.addEventListener('touchstart', (e) => {
-      touchStartX = e.touches?.[0]?.clientX ?? null;
-    }, { passive: true });
-    touchTarget.addEventListener('touchend', (e) => {
-      if (touchStartX === null) return;
-      const dx = (e.changedTouches?.[0]?.clientX ?? touchStartX) - touchStartX;
-      touchStartX = null;
-      if (Math.abs(dx) > 40) {
-        go(idx + (dx < 0 ? 1 : -1));
-        pause();
-      }
-    }, { passive: true });
-    start();
-  };
-  initHeroBgSlider('hero-desk-slider', desktopSlides.length);
-  initHeroBgSlider('hero-mob-slider', mobileSlides.length);
-
-  renderSearchFields(state.homeMode);
+    renderSearchFields(state.homeMode);
     renderFeaturedShops(state.homeMode);
     featuredSec.load(state.homeMode);
     newSec.load(state.homeMode);
@@ -635,7 +628,7 @@ export async function renderHome(root) {
   root.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
 
   const reduceMotionGlobal = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const initHeroBgSlider = (id, count) => {
+  const initHeroBgSlider = (id, count, onChange = null) => {
     if (count <= 1) return;
     const slider = document.getElementById(id);
     const track = slider?.querySelector('.hero-bg-track');
@@ -650,6 +643,7 @@ export async function renderHome(root) {
       idx = ((next % count) + count) % count;
       track.style.transform = `translate3d(-${idx * 100}%, 0, 0)`;
       dotsWrap?.querySelectorAll('.hero-bg-dot').forEach((d, i) => d.classList.toggle('active', i === idx));
+      if (onChange) onChange(idx);
     };
     const stop = () => {
       if (timer) { clearInterval(timer); timer = null; }
@@ -686,7 +680,25 @@ export async function renderHome(root) {
     }, { passive: true });
     start();
   };
-  initHeroBgSlider('hero-desk-slider', desktopSlides.length);
+
+  initHeroBgSlider('hero-desk-slider', desktopSlides.length, (nextIdx) => {
+    const deskMain = document.getElementById('hero-desk-main');
+    const deskOverlay = document.getElementById('hero-desk-overlay');
+    const copy = resolveCopy(desktopSlides[nextIdx], 'desktop');
+    if (deskMain) {
+      deskMain.classList.toggle('hero-desk-dark', copy.theme === 'dark');
+      deskMain.classList.toggle('hero-desk-light', copy.theme !== 'dark');
+    }
+    if (deskOverlay) {
+      deskOverlay.style.opacity = '0';
+      setTimeout(() => {
+        if (!deskOverlay.isConnected) return;
+        deskOverlay.classList.toggle('is-copy-hidden', !copy.showText);
+        deskOverlay.innerHTML = renderOverlayInner(copy);
+        deskOverlay.style.opacity = '';
+      }, 150);
+    }
+  });
   initHeroBgSlider('hero-mob-slider', mobileSlides.length);
 
   renderSearchFields(state.homeMode);
