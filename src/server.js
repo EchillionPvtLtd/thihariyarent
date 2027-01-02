@@ -14,12 +14,88 @@ const {
   createSession,
   getSessionUser,
   deleteSession,
+  pruneExpiredSessions,
   setSessionCookie,
   clearSessionCookie,
 } = require('./auth');
+const {
+  safeOrigin,
+  getClientIp,
+  sanitizeHttpUrl,
+  sanitizeLinkUrl,
+  securityHeaders,
+  csrfGuard,
+  createRateLimiter,
+  gzipMiddleware,
+  createTtlCache,
+  createKeyedMutex,
+  createViewCooldown,
+} = require('./security');
+const {
+  injectPageSeo,
+  buildHomeJsonLd,
+  buildListingJsonLd,
+  buildUserJsonLd,
+  buildBreadcrumbJsonLd,
+  buildSitemapXml,
+  buildRobotsTxt,
+} = require('./seo');
 
+const IS_PROD = process.env.NODE_ENV === 'production';
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
+
+const hotCache = createTtlCache();
+const runUserListingMutex = createKeyedMutex();
+const shouldCountView = createViewCooldown(10 * 60 * 1000);
+
+function invalidatePublicCache(...keys) {
+  if (!keys.length) {
+    hotCache.del();
+    return;
+  }
+  hotCache.del(...keys);
+}
+
+// Rate limiters (DDoS / brute-force / spam protection)
+const apiGlobalLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 240,
+  message: 'Too many requests from your network. Please wait a moment.',
+});
+const loginIpLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many login attempts. Please try again in 15 minutes.',
+});
+const loginEmailLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyFn: (req) => `login:${String(req.body?.email || '').trim().toLowerCase() || getClientIp(req)}`,
+  message: 'Too many login attempts for this account. Please try again in 15 minutes.',
+});
+const authRegisterLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many account requests. Please try again later.',
+});
+const approvalStatusLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many status checks. Please try again later.',
+});
+const contactLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many messages sent. Please wait before submitting again.',
+});
+const uploadMutationLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many upload requests. Please slow down.',
+});
 
 const ROOT_DIR = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -37,8 +113,12 @@ const FIREBASE_PUBLIC_CONFIG = {
 
 const db = openDatabase();
 
+const USER_MAX_PHOTO_MB = 2;
+const USER_MAX_PHOTO_BYTES = USER_MAX_PHOTO_MB * 1024 * 1024;
+const ADMIN_MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+
 // Multer memory storage -> stream directly to Cloudinary (no local disk uploads)
-function makeMemoryUploader(maxBytes = 6 * 1024 * 1024) {
+function makeMemoryUploader(maxBytes = ADMIN_MAX_PHOTO_BYTES) {
   return multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: maxBytes },
@@ -52,9 +132,20 @@ function makeMemoryUploader(maxBytes = 6 * 1024 * 1024) {
   });
 }
 
-const uploadAvatar = makeMemoryUploader();
-const uploadListingImages = makeMemoryUploader();
-const uploadBannerImage = makeMemoryUploader();
+function enforceUserPhotoSize(files, user) {
+  if (user && user.role === 'admin') return '';
+  const list = Array.isArray(files) ? files : files ? [files] : [];
+  for (const f of list) {
+    if (f && f.size > USER_MAX_PHOTO_BYTES) {
+      return `Each photo must be ${USER_MAX_PHOTO_MB} MB or smaller.`;
+    }
+  }
+  return '';
+}
+
+const uploadAvatar = makeMemoryUploader(USER_MAX_PHOTO_BYTES);
+const uploadListingImages = makeMemoryUploader(ADMIN_MAX_PHOTO_BYTES);
+const uploadBannerImage = makeMemoryUploader(ADMIN_MAX_PHOTO_BYTES);
 
 async function uploadToCloud(file, folder) {
   if (!file || !file.buffer) return '';
@@ -71,16 +162,44 @@ function asyncHandler(fn) {
   };
 }
 
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(securityHeaders);
+app.use(gzipMiddleware);
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-// Static assets
-app.use('/vendor/leaflet', express.static(LEAFLET_DIR));
-app.use(express.static(PUBLIC_DIR));
+// Static assets with smart caching
+app.use('/vendor/leaflet', express.static(LEAFLET_DIR, { maxAge: '30d', immutable: true }));
+app.use(
+  '/images',
+  express.static(path.join(PUBLIC_DIR, 'images'), { maxAge: '7d' })
+);
+app.use(
+  express.static(PUBLIC_DIR, {
+    index: false,
+    etag: true,
+    setHeaders: (res, filePath) => {
+      if (/\.(png|jpg|jpeg|webp|gif|ico|woff2?|webmanifest)$/i.test(filePath)) {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      } else {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  })
+);
 
-// Auth middleware (async session lookup from Turso)
+// Health check (before rate limiters / DB session middleware for load balancers)
+app.get('/api/health', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: 'ok', uptime: Math.round(process.uptime()) });
+});
+
+// Rate limit + CSRF check + async session lookup for API routes
+app.use('/api', apiGlobalLimiter);
+app.use('/api', csrfGuard);
 app.use(asyncHandler(async (req, _res, next) => {
-  req.user = await getSessionUser(db, req);
+  if (req.path.startsWith('/api') || /^\/listings\/\d+$/.test(req.path)) {
+    req.user = await getSessionUser(db, req);
+  }
   next();
 }));
 
@@ -233,7 +352,7 @@ function parseDetailsInput(category, raw) {
 async function hasPendingVerification(u) {
   if (!u || u.is_verified || !u.email) return false;
   const row = await db.get(
-    "SELECT 1 AS found FROM contact_messages WHERE subject = 'Shop Verification Request' AND email = ? AND is_read = 0 LIMIT 1",
+    "SELECT 1 AS found FROM contact_messages WHERE subject IN ('Shop Verification Request', 'Rental Verification Request') AND LOWER(email) = LOWER(?) AND is_read = 0 LIMIT 1",
     String(u.email).trim()
   );
   return Boolean(row);
@@ -261,12 +380,12 @@ async function safeUser(u) {
 app.get('/api/bootstrap', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const [settings, limits, usage, user, locations, stats] = await Promise.all([
-    getSettings(db),
+    hotCache.wrap('settings', 30_000, () => getSettings(db)),
     getUserLimits(db, req.user),
     req.user ? getUserUsage(req.user.id) : Promise.resolve(null),
     safeUser(req.user),
-    getLocationsTree(),
-    getPublicStats(),
+    hotCache.wrap('locations', 60_000, () => getLocationsTree()),
+    hotCache.wrap('stats', 30_000, () => getPublicStats()),
   ]);
   res.json({
     settings,
@@ -280,30 +399,23 @@ app.get('/api/bootstrap', asyncHandler(async (req, res) => {
 }));
 
 app.get('/api/locations', asyncHandler(async (_req, res) => {
-  res.json(await getLocationsTree());
+  res.set('Cache-Control', 'public, max-age=60');
+  res.json(await hotCache.wrap('locations', 60_000, () => getLocationsTree()));
 }));
 
 app.get('/api/banners', asyncHandler(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  const rows = (
-    await db.all('SELECT * FROM ad_banners WHERE is_active = 1 ORDER BY slot ASC, sort_order ASC, id DESC')
-  ).map((r) => {
-    const b = Object.assign({}, r);
-    b.is_active = Boolean(b.is_active);
-    return b;
-  });
+  const rows = await hotCache.wrap('banners', 30_000, async () =>
+    (await db.all('SELECT * FROM ad_banners WHERE is_active = 1 ORDER BY slot ASC, sort_order ASC, id DESC')).map(
+      (r) => ({ ...r, is_active: Boolean(r.is_active) })
+    )
+  );
   res.json({ banners: rows });
 }));
 
 // =========================================================
 // AUTH HELPERS & ENDPOINTS (FIREBASE + LEGACY PASSWORD FALLBACK)
 // =========================================================
-
-function sanitizeHttpUrl(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  return /^https?:\/\//i.test(s) ? s.slice(0, 500) : '';
-}
 
 function parseCoordsFromGoogleMapUrl(url) {
   const s = String(url || '');
@@ -394,9 +506,13 @@ async function validateRegistrationFields(body, emailOverride = '') {
 }
 
 // Unified Firebase Auth endpoint (Google Sign-In & Firebase Email/Password)
-app.post('/api/auth/firebase', (req, res) => {
+app.post('/api/auth/firebase', authRegisterLimiter, (req, res) => {
   uploadAvatar.single('avatar')(req, res, async (err) => {
-    if (err) return res.status(400).json({ error: err.message });
+    if (err) {
+      return res.status(400).json({
+        error: err.code === 'LIMIT_FILE_SIZE' ? `Profile photo must be ${USER_MAX_PHOTO_MB} MB or smaller.` : err.message,
+      });
+    }
     try {
       const idToken = String(req.body.idToken || '').trim();
       const mode = String(req.body.mode || 'login').trim().toLowerCase();
@@ -447,7 +563,7 @@ app.post('/api/auth/firebase', (req, res) => {
           return res.status(403).json({ error: 'This account has been suspended.' });
         }
         const { token } = await createSession(db, existing.id);
-        setSessionCookie(res, token);
+        setSessionCookie(res, token, req);
         const userObj = await safeUser(existing);
         return res.json({
           user: userObj,
@@ -522,9 +638,13 @@ app.post('/api/auth/firebase', (req, res) => {
 });
 
 // Direct register fallback (kept for completeness / non-Firebase API clients)
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', authRegisterLimiter, (req, res) => {
   uploadAvatar.single('avatar')(req, res, async (err) => {
-    if (err) return res.status(400).json({ error: err.message });
+    if (err) {
+      return res.status(400).json({
+        error: err.code === 'LIMIT_FILE_SIZE' ? `Profile photo must be ${USER_MAX_PHOTO_MB} MB or smaller.` : err.message,
+      });
+    }
     try {
       const password = String(req.body.password || '');
       if (password.length < 6) {
@@ -584,7 +704,7 @@ app.post('/api/auth/register', (req, res) => {
 });
 
 // Password login fallback for existing seeded accounts (admin / demo rentals)
-app.post('/api/auth/login', asyncHandler(async (req, res) => {
+app.post('/api/auth/login', loginIpLimiter, loginEmailLimiter, asyncHandler(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
 
@@ -611,7 +731,7 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
   }
 
   const { token } = await createSession(db, row.id);
-  setSessionCookie(res, token);
+  setSessionCookie(res, token, req);
   const userObj = await safeUser(row);
   res.json({
     user: userObj,
@@ -620,9 +740,21 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
   });
 }));
 
+app.get('/api/auth/approval-status', approvalStatusLimiter, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const email = String(req.query.email || '').trim().toLowerCase();
+  if (!email) return res.json({ status: 'none' });
+  const row = await db.get('SELECT approval_status FROM users WHERE lower(email) = ?', email);
+  if (!row) return res.json({ status: 'none' });
+  const status = ['pending', 'approved', 'denied'].includes(row.approval_status)
+    ? row.approval_status
+    : 'approved';
+  res.json({ status });
+}));
+
 app.post('/api/auth/logout', asyncHandler(async (req, res) => {
   await deleteSession(db, req);
-  clearSessionCookie(res);
+  clearSessionCookie(res, req);
   res.json({ ok: true });
 }));
 
@@ -637,9 +769,11 @@ app.get('/api/auth/me', asyncHandler(async (req, res) => {
   });
 }));
 
-app.put('/api/profile', requireAuth, (req, res) => {
-  uploadAvatar.single('avatar')(req, res, async (err) => {
+app.put('/api/profile', requireAuth, uploadMutationLimiter, (req, res) => {
+  uploadBannerImage.single('avatar')(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
+    const sizeErr = enforceUserPhotoSize(req.file, req.user);
+    if (sizeErr) return res.status(400).json({ error: sizeErr });
     try {
       const name = String(req.body.name || req.user.name).trim();
       const phone = String(req.body.phone ?? req.user.phone ?? '').trim();
@@ -741,14 +875,14 @@ app.put('/api/profile', requireAuth, (req, res) => {
 // VERIFICATION REQUEST
 // =========================================================
 
-app.post('/api/account/request-verification', requireAuth, asyncHandler(async (req, res) => {
+app.post('/api/account/request-verification', requireAuth, contactLimiter, asyncHandler(async (req, res) => {
   if (req.user.is_verified) {
     return res.json({ ok: true, alreadyVerified: true, message: 'Your account is already verified.' });
   }
   const email = String(req.user.email || '').trim();
   const subject = 'Shop Verification Request';
   const existing = await db.get(
-    'SELECT id FROM contact_messages WHERE subject = ? AND email = ? AND is_read = 0 LIMIT 1',
+    'SELECT id FROM contact_messages WHERE subject = ? AND LOWER(email) = LOWER(?) AND is_read = 0 LIMIT 1',
     subject,
     email
   );
@@ -782,7 +916,7 @@ app.post('/api/account/request-verification', requireAuth, asyncHandler(async (r
 app.delete('/api/account/request-verification', requireAuth, asyncHandler(async (req, res) => {
   const email = String(req.user.email || '').trim();
   const result = await db.run(
-    "DELETE FROM contact_messages WHERE subject = 'Shop Verification Request' AND email = ? AND is_read = 0",
+    "DELETE FROM contact_messages WHERE subject IN ('Shop Verification Request', 'Rental Verification Request') AND LOWER(email) = LOWER(?) AND is_read = 0",
     email
   );
   res.json({
@@ -805,9 +939,12 @@ app.get('/api/shops', asyncHandler(async (req, res) => {
     req.query.account_type === 'vehicle' || req.query.account_type === 'house'
       ? req.query.account_type
       : '';
-  const typeClause = accountTypeFilter
-    ? `AND (u.account_type = '${accountTypeFilter}' OR (u.account_type = 'both' AND EXISTS (SELECT 1 FROM listings l2 WHERE l2.user_id = u.id AND l2.status = 'active' AND l2.category = '${accountTypeFilter}')))`
-    : '';
+  const typeParams = [];
+  let typeClause = '';
+  if (accountTypeFilter) {
+    typeClause = `AND (u.account_type = ? OR (u.account_type = 'both' AND EXISTS (SELECT 1 FROM listings l2 WHERE l2.user_id = u.id AND l2.status = 'active' AND l2.category = ?)))`;
+    typeParams.push(accountTypeFilter, accountTypeFilter);
+  }
   const sql = `
     SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.bio,
            u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.area_id, u.created_at,
@@ -827,7 +964,7 @@ app.get('/api/shops', asyncHandler(async (req, res) => {
       }
     ORDER BY u.is_featured_shop DESC, listing_count DESC, u.id ASC
   `;
-  const rows = (await db.all(sql)).map((r) => {
+  const rows = (await db.all(sql, ...typeParams)).map((r) => {
     const o = Object.assign({}, r);
     o.is_shop = Boolean(o.is_shop);
     o.is_featured_shop = Boolean(o.is_featured_shop);
@@ -844,7 +981,7 @@ app.get('/api/users/:id', asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'Invalid user ID.' });
   }
   const row = await db.get(
-    `SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.bio,
+    `SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.cover_url, u.bio,
             u.google_map_url, u.lat, u.lng,
             u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.area_id, u.created_at,
             a.name AS area_name, d.name AS district_name, p.name AS province_name
@@ -905,37 +1042,49 @@ function buildListingFilterSQL(query, { publicOnly = true } = {}) {
     where.push('l.is_featured = 1');
   }
   if (query.province_id) {
-    where.push('l.province_id = ?');
-    params.push(Number(query.province_id));
+    const n = Number(query.province_id);
+    if (Number.isInteger(n) && n > 0) {
+      where.push('l.province_id = ?');
+      params.push(n);
+    }
   }
   if (query.district_id) {
-    where.push('l.district_id = ?');
-    params.push(Number(query.district_id));
+    const n = Number(query.district_id);
+    if (Number.isInteger(n) && n > 0) {
+      where.push('l.district_id = ?');
+      params.push(n);
+    }
   }
   if (query.area_id) {
-    where.push('l.area_id = ?');
-    params.push(Number(query.area_id));
+    const n = Number(query.area_id);
+    if (Number.isInteger(n) && n > 0) {
+      where.push('l.area_id = ?');
+      params.push(n);
+    }
   }
   if (query.user_id) {
-    where.push('l.user_id = ?');
-    params.push(Number(query.user_id));
+    const n = Number(query.user_id);
+    if (Number.isInteger(n) && n > 0) {
+      where.push('l.user_id = ?');
+      params.push(n);
+    }
   }
   if (query.min_price !== undefined && query.min_price !== '') {
     const min = Number(query.min_price);
-    if (Number.isFinite(min)) {
+    if (Number.isFinite(min) && min >= 0) {
       where.push('l.price >= ?');
       params.push(min);
     }
   }
   if (query.max_price !== undefined && query.max_price !== '') {
     const max = Number(query.max_price);
-    if (Number.isFinite(max)) {
+    if (Number.isFinite(max) && max >= 0) {
       where.push('l.price <= ?');
       params.push(max);
     }
   }
   if (query.q && String(query.q).trim()) {
-    const like = `%${String(query.q).trim()}%`;
+    const like = `%${String(query.q).trim().slice(0, 120)}%`;
     where.push(
       '(l.title LIKE ? OR l.description LIKE ? OR l.address_line LIKE ? OR l.details_json LIKE ? OR a.name LIKE ? OR u.shop_name LIKE ?)'
     );
@@ -988,7 +1137,8 @@ app.get('/api/listings', asyncHandler(async (req, res) => {
       orderBy = "ORDER BY CASE WHEN l.status = 'active' THEN 0 ELSE 1 END, l.created_at DESC, l.id DESC";
   }
 
-  const limit = req.query.limit ? Math.min(Math.max(Number(req.query.limit), 1), 500) : 60;
+  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : NaN;
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 200) : 60;
   const rows = await db.all(
     `SELECT l.*,
             a.name AS area_name, d.name AS district_name, p.name AS province_name,
@@ -1012,10 +1162,11 @@ app.get('/api/listings', asyncHandler(async (req, res) => {
 app.get('/api/listings/map', asyncHandler(async (req, res) => {
   const { clause, params } = buildListingFilterSQL(req.query, { publicOnly: true });
   const rows = await db.all(
-    `SELECT l.id, l.category, l.title, l.price, l.price_unit, l.status, l.is_featured,
+    `SELECT l.id, l.user_id, l.category, l.title, l.price, l.price_unit, l.status, l.is_featured,
             l.lat, l.lng, l.address_line, l.details_json, l.area_id,
             a.name AS area_name, d.name AS district_name,
-            u.name AS owner_name, u.shop_name AS owner_shop_name
+            u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
+            u.is_verified AS owner_is_verified
      FROM listings l
      JOIN users u ON u.id = l.user_id
      LEFT JOIN areas a ON a.id = l.area_id
@@ -1027,6 +1178,7 @@ app.get('/api/listings/map', asyncHandler(async (req, res) => {
 
   const hydrated = (await hydrateListings(rows)).map((l) => ({
     id: l.id,
+    user_id: l.user_id,
     category: l.category,
     title: l.title,
     price: l.price,
@@ -1041,6 +1193,8 @@ app.get('/api/listings/map', asyncHandler(async (req, res) => {
     district_name: l.district_name,
     owner_name: l.owner_name,
     owner_shop_name: l.owner_shop_name,
+    owner_avatar: l.owner_avatar || '',
+    owner_is_verified: Boolean(l.owner_is_verified),
     thumbnail: l.thumbnail,
     sub_type: l.category === 'vehicle' ? l.details.vehicleType : l.details.propertyType,
   }));
@@ -1080,13 +1234,25 @@ app.get('/api/listings/:id', asyncHandler(async (req, res) => {
     return res.status(404).json({ error: 'Listing not found.' });
   }
 
-  if (req.query.noview !== '1') {
+  if (req.query.noview !== '1' && shouldCountView(`${getClientIp(req)}:${id}`)) {
     await db.run('UPDATE listings SET views = views + 1 WHERE id = ?', id);
     row.views = (row.views || 0) + 1;
   }
 
   const [listing] = await hydrateListings([row]);
-  res.json({ listing });
+  const orderedIds = (
+    await db.all(
+      `SELECT l.id
+       FROM listings l
+       JOIN users u ON u.id = l.user_id
+       WHERE l.status IN ('active', 'rented') AND u.status = 'active' AND u.approval_status = 'approved'
+       ORDER BY CASE WHEN l.status = 'active' THEN 0 ELSE 1 END, l.created_at DESC, l.id DESC`
+    )
+  ).map((r) => r.id);
+  const pos = orderedIds.indexOf(id);
+  const prevId = pos >= 0 && orderedIds.length > 1 ? orderedIds[(pos - 1 + orderedIds.length) % orderedIds.length] : null;
+  const nextId = pos >= 0 && orderedIds.length > 1 ? orderedIds[(pos + 1) % orderedIds.length] : null;
+  res.json({ listing, nav: { prevId, nextId, index: pos >= 0 ? pos + 1 : 0, total: orderedIds.length } });
 }));
 
 app.get('/api/my/listings', requireAuth, asyncHandler(async (req, res) => {
@@ -1124,170 +1290,180 @@ app.get('/api/my/listings', requireAuth, asyncHandler(async (req, res) => {
   });
 }));
 
-app.post('/api/listings', requireAuth, asyncHandler(async (req, res) => {
+app.post('/api/listings', requireAuth, uploadMutationLimiter, asyncHandler(async (req, res) => {
   const limits = await getUserLimits(db, req.user);
   uploadListingImages.array('images', 12)(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     const files = req.files || [];
+    const sizeErr = enforceUserPhotoSize(files, req.user);
+    if (sizeErr) return res.status(400).json({ error: sizeErr });
     const uploadedUrls = [];
     try {
-      const category = req.body.category === 'house' ? 'house' : 'vehicle';
-      const userAccountType = ['vehicle', 'house', 'both'].includes(req.user.account_type)
-        ? req.user.account_type
-        : 'both';
-      if (req.user.role !== 'admin' && userAccountType !== 'both' && userAccountType !== category) {
-        return res.status(403).json({
-          error: `Your account is registered for ${userAccountType === 'house' ? 'properties' : 'vehicles'} only.`,
-        });
-      }
-      const usage = await getUserUsage(req.user.id);
-
-      if (category === 'vehicle' && usage.vehicles >= limits.maxVehicles) {
-        return res.status(400).json({
-          error: `Upload limit reached: you can post up to ${limits.maxVehicles} vehicle(s). Contact admin or remove an existing vehicle.`,
-        });
-      }
-      if (category === 'house' && usage.houses >= limits.maxHouses) {
-        return res.status(400).json({
-          error: `Upload limit reached: you can post up to ${limits.maxHouses} property listing(s). Contact admin or remove an existing property.`,
-        });
-      }
-      if (files.length > limits.maxImages) {
-        return res.status(400).json({
-          error: `Image limit exceeded: maximum ${limits.maxImages} image(s) allowed per listing.`,
-        });
-      }
-
-      const title = String(req.body.title || '').trim();
-      const description = String(req.body.description || '').trim();
-      const price = Number(req.body.price);
-      const priceUnit = ['day', 'week', 'month'].includes(req.body.price_unit)
-        ? req.body.price_unit
-        : category === 'vehicle'
-        ? 'day'
-        : 'month';
-      const deposit = String(req.body.deposit || '').trim();
-      const addressLine = String(req.body.address_line || '').trim();
-      const contactPhone = String(req.body.contact_phone || req.user.phone || '').trim();
-      const contactWhatsapp = String(req.body.contact_whatsapp || req.user.whatsapp || '').trim();
-      const status = ['active', 'rented'].includes(req.body.status) ? req.body.status : 'active';
-
-      const provinceId = req.body.province_id ? Number(req.body.province_id) : null;
-      const districtId = req.body.district_id ? Number(req.body.district_id) : null;
-      const areaId = req.body.area_id ? Number(req.body.area_id) : null;
-
-      if (title.length < 3) {
-        return res.status(400).json({ error: 'Please enter a listing title (at least 3 characters).' });
-      }
-      if (!Number.isFinite(price) || price <= 0) {
-        return res.status(400).json({ error: 'Please enter a valid rental price.' });
-      }
-
-      const isLockedVehicle = req.user.role !== 'admin' && category === 'vehicle';
-      const ownerHasCoords =
-        req.user.lat !== null &&
-        req.user.lng !== null &&
-        Number.isFinite(Number(req.user.lat)) &&
-        Number.isFinite(Number(req.user.lng));
-      const googleMapUrl = isLockedVehicle
-        ? req.user.google_map_url || ''
-        : sanitizeHttpUrl(req.body.google_map_url) || req.user.google_map_url || '';
-      const fromUrl = parseLatLngFields(req.body.lat, req.body.lng, googleMapUrl);
-      let lat = isLockedVehicle && ownerHasCoords ? Number(req.user.lat) : fromUrl.lat;
-      let lng = isLockedVehicle && ownerHasCoords ? Number(req.user.lng) : fromUrl.lng;
-      const resolvedArea = areaId ? await db.get('SELECT * FROM areas WHERE id = ?', areaId) : null;
-
-      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
-        if (ownerHasCoords) {
-          lat = Number(req.user.lat);
-          lng = Number(req.user.lng);
-        } else {
-          const settings = await getSettings(db);
-          lat = resolvedArea && resolvedArea.lat ? Number(resolvedArea.lat) : Number(settings.map_default_lat || 7.1265);
-          lng = resolvedArea && resolvedArea.lng ? Number(resolvedArea.lng) : Number(settings.map_default_lng || 80.0706);
+      await runUserListingMutex(req.user.id, async () => {
+        const category = req.body.category === 'house' ? 'house' : 'vehicle';
+        const userAccountType = ['vehicle', 'house', 'both'].includes(req.user.account_type)
+          ? req.user.account_type
+          : 'both';
+        if (req.user.role !== 'admin' && userAccountType !== 'both' && userAccountType !== category) {
+          res.status(403).json({
+            error: `Your account is registered for ${userAccountType === 'house' ? 'properties' : 'vehicles'} only.`,
+          });
+          return;
         }
-      }
+        const usage = await getUserUsage(req.user.id);
 
-      const resolvedDistrictId = resolvedArea ? resolvedArea.district_id : districtId || null;
-      let resolvedProvinceId = provinceId || null;
-      if (resolvedDistrictId && !resolvedProvinceId) {
-        const dRow = await db.get('SELECT province_id FROM districts WHERE id = ?', resolvedDistrictId);
-        if (dRow) resolvedProvinceId = dRow.province_id;
-      }
+        if (category === 'vehicle' && usage.vehicles >= limits.maxVehicles) {
+          res.status(400).json({
+            error: `Upload limit reached: you can post up to ${limits.maxVehicles} vehicle(s). Contact admin or remove an existing vehicle.`,
+          });
+          return;
+        }
+        if (category === 'house' && usage.houses >= limits.maxHouses) {
+          res.status(400).json({
+            error: `Upload limit reached: you can post up to ${limits.maxHouses} property listing(s). Contact admin or remove an existing property.`,
+          });
+          return;
+        }
+        if (files.length > limits.maxImages) {
+          res.status(400).json({
+            error: `Image limit exceeded: maximum ${limits.maxImages} image(s) allowed per listing.`,
+          });
+          return;
+        }
 
-      const details = parseDetailsInput(category, req.body.details);
-      const isFeatured =
-        req.user.role === 'admin' && (req.body.is_featured === '1' || req.body.is_featured === 'true')
-          ? 1
-          : 0;
+        const title = String(req.body.title || '').trim().slice(0, 140);
+        const description = String(req.body.description || '').trim().slice(0, 3000);
+        const price = Number(req.body.price);
+        const priceUnit = ['day', 'week', 'month'].includes(req.body.price_unit)
+          ? req.body.price_unit
+          : category === 'vehicle'
+          ? 'day'
+          : 'month';
+        const deposit = String(req.body.deposit || '').trim().slice(0, 100);
+        const addressLine = String(req.body.address_line || '').trim().slice(0, 220);
+        const contactPhone = String(req.body.contact_phone || req.user.phone || '').trim().slice(0, 40);
+        const contactWhatsapp = String(req.body.contact_whatsapp || req.user.whatsapp || '').trim().slice(0, 40);
+        const status = ['active', 'rented'].includes(req.body.status) ? req.body.status : 'active';
 
-      // Upload all photos to Cloudinary before inserting
-      for (const f of files) {
-        uploadedUrls.push(await uploadToCloud(f, 'listings'));
-      }
+        const provinceId = req.body.province_id ? Number(req.body.province_id) : null;
+        const districtId = req.body.district_id ? Number(req.body.district_id) : null;
+        const areaId = req.body.area_id ? Number(req.body.area_id) : null;
 
-      const insertRes = await db.run(
-        `INSERT INTO listings
-          (user_id, category, title, description, price, price_unit, deposit, status, is_featured,
-           province_id, district_id, area_id, address_line, lat, lng, google_map_url, contact_phone, contact_whatsapp, details_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        req.user.id,
-        category,
-        title,
-        description,
-        price,
-        priceUnit,
-        deposit,
-        status,
-        isFeatured,
-        resolvedProvinceId,
-        resolvedDistrictId,
-        resolvedArea ? resolvedArea.id : null,
-        addressLine,
-        lat,
-        lng,
-        googleMapUrl,
-        contactPhone,
-        contactWhatsapp,
-        JSON.stringify(details)
-      );
+        if (title.length < 3) {
+          res.status(400).json({ error: 'Please enter a listing title (at least 3 characters).' });
+          return;
+        }
+        if (!Number.isFinite(price) || price <= 0 || price > 100_000_000) {
+          res.status(400).json({ error: 'Please enter a valid rental price.' });
+          return;
+        }
 
-      const listingId = insertRes.lastInsertRowid;
-      for (let idx = 0; idx < uploadedUrls.length; idx++) {
-        await db.run(
-          'INSERT INTO listing_images (listing_id, image_url, sort_order) VALUES (?, ?, ?)',
-          listingId,
-          uploadedUrls[idx],
-          idx
+        const isLockedVehicle = req.user.role !== 'admin' && category === 'vehicle';
+        const ownerHasCoords =
+          req.user.lat !== null &&
+          req.user.lng !== null &&
+          Number.isFinite(Number(req.user.lat)) &&
+          Number.isFinite(Number(req.user.lng));
+        const googleMapUrl = isLockedVehicle
+          ? req.user.google_map_url || ''
+          : sanitizeHttpUrl(req.body.google_map_url) || req.user.google_map_url || '';
+        const fromUrl = parseLatLngFields(req.body.lat, req.body.lng, googleMapUrl);
+        let lat = isLockedVehicle && ownerHasCoords ? Number(req.user.lat) : fromUrl.lat;
+        let lng = isLockedVehicle && ownerHasCoords ? Number(req.user.lng) : fromUrl.lng;
+        const resolvedArea = areaId ? await db.get('SELECT * FROM areas WHERE id = ?', areaId) : null;
+
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+          if (ownerHasCoords) {
+            lat = Number(req.user.lat);
+            lng = Number(req.user.lng);
+          } else {
+            const settings = await getSettings(db);
+            lat = resolvedArea && resolvedArea.lat ? Number(resolvedArea.lat) : Number(settings.map_default_lat || 7.1265);
+            lng = resolvedArea && resolvedArea.lng ? Number(resolvedArea.lng) : Number(settings.map_default_lng || 80.0706);
+          }
+        }
+
+        const resolvedDistrictId = resolvedArea ? resolvedArea.district_id : districtId || null;
+        let resolvedProvinceId = provinceId || null;
+        if (resolvedDistrictId && !resolvedProvinceId) {
+          const dRow = await db.get('SELECT province_id FROM districts WHERE id = ?', resolvedDistrictId);
+          if (dRow) resolvedProvinceId = dRow.province_id;
+        }
+
+        const details = parseDetailsInput(category, req.body.details);
+        const isFeatured =
+          req.user.role === 'admin' && (req.body.is_featured === '1' || req.body.is_featured === 'true')
+            ? 1
+            : 0;
+
+        for (const f of files) {
+          uploadedUrls.push(await uploadToCloud(f, 'listings'));
+        }
+
+        const insertRes = await db.run(
+          `INSERT INTO listings
+            (user_id, category, title, description, price, price_unit, deposit, status, is_featured,
+             province_id, district_id, area_id, address_line, lat, lng, google_map_url, contact_phone, contact_whatsapp, details_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          req.user.id,
+          category,
+          title,
+          description,
+          price,
+          priceUnit,
+          deposit,
+          status,
+          isFeatured,
+          resolvedProvinceId,
+          resolvedDistrictId,
+          resolvedArea ? resolvedArea.id : null,
+          addressLine,
+          lat,
+          lng,
+          googleMapUrl,
+          contactPhone,
+          contactWhatsapp,
+          JSON.stringify(details)
         );
-      }
 
-      const created = await db.get(
-        `SELECT l.*, a.name AS area_name, d.name AS district_name, p.name AS province_name,
-                u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
-                u.is_shop AS owner_is_shop, u.is_featured_shop AS owner_is_featured_shop, u.is_verified AS owner_is_verified
-         FROM listings l
-         JOIN users u ON u.id = l.user_id
-         LEFT JOIN areas a ON a.id = l.area_id
-         LEFT JOIN districts d ON d.id = l.district_id
-         LEFT JOIN provinces p ON p.id = l.province_id
-         WHERE l.id = ?`,
-        listingId
-      );
+        const listingId = insertRes.lastInsertRowid;
+        for (let idx = 0; idx < uploadedUrls.length; idx++) {
+          await db.run(
+            'INSERT INTO listing_images (listing_id, image_url, sort_order) VALUES (?, ?, ?)',
+            listingId,
+            uploadedUrls[idx],
+            idx
+          );
+        }
 
-      res.status(201).json({
-        listing: (await hydrateListings([created]))[0],
-        usage: await getUserUsage(req.user.id),
+        const created = await db.get(
+          `SELECT l.*, a.name AS area_name, d.name AS district_name, p.name AS province_name,
+                  u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
+                  u.is_shop AS owner_is_shop, u.is_featured_shop AS owner_is_featured_shop, u.is_verified AS owner_is_verified
+           FROM listings l
+           JOIN users u ON u.id = l.user_id
+           LEFT JOIN areas a ON a.id = l.area_id
+           LEFT JOIN districts d ON d.id = l.district_id
+           LEFT JOIN provinces p ON p.id = l.province_id
+           WHERE l.id = ?`,
+          listingId
+        );
+
+        invalidatePublicCache('stats', 'sitemap');
+        res.status(201).json({
+          listing: (await hydrateListings([created]))[0],
+          usage: await getUserUsage(req.user.id),
+        });
       });
     } catch (e) {
       for (const u of uploadedUrls) await deleteByUrl(u);
       console.error('Create listing error:', e);
-      res.status(500).json({ error: 'Could not save listing.' });
+      if (!res.headersSent) res.status(500).json({ error: 'Could not save listing.' });
     }
   });
 }));
 
-app.put('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
+app.put('/api/listings/:id', requireAuth, uploadMutationLimiter, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   const existing = await db.get('SELECT * FROM listings WHERE id = ?', id);
   if (!existing) return res.status(404).json({ error: 'Listing not found.' });
@@ -1299,6 +1475,8 @@ app.put('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
   uploadListingImages.array('images', 12)(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     const files = req.files || [];
+    const sizeErr = enforceUserPhotoSize(files, req.user);
+    if (sizeErr) return res.status(400).json({ error: sizeErr });
     const uploadedUrls = [];
     try {
       let removeIds = [];
@@ -1446,6 +1624,7 @@ app.put('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
         id
       );
 
+      invalidatePublicCache('stats', 'sitemap');
       res.json({ listing: (await hydrateListings([updated]))[0] });
     } catch (e) {
       for (const u of uploadedUrls) await deleteByUrl(u);
@@ -1457,14 +1636,21 @@ app.put('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
 
 app.delete('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid listing ID.' });
+  }
   const existing = await db.get('SELECT * FROM listings WHERE id = ?', id);
   if (!existing) return res.status(404).json({ error: 'Listing not found.' });
   if (req.user.role !== 'admin' && existing.user_id !== req.user.id) {
     return res.status(403).json({ error: 'You do not have permission to delete this listing.' });
   }
   const imgs = await db.all('SELECT image_url FROM listing_images WHERE listing_id = ?', id);
-  await db.run('DELETE FROM listings WHERE id = ?', id);
+  await db.batch([
+    { sql: 'DELETE FROM listing_images WHERE listing_id = ?', args: [id] },
+    { sql: 'DELETE FROM listings WHERE id = ?', args: [id] },
+  ]);
   for (const img of imgs) await deleteByUrl(img.image_url);
+  invalidatePublicCache('stats', 'sitemap');
   res.json({ ok: true });
 }));
 
@@ -1472,12 +1658,12 @@ app.delete('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
 // CONTACT FORM
 // =========================================================
 
-app.post('/api/contact', asyncHandler(async (req, res) => {
-  const name = String(req.body.name || '').trim();
-  const email = String(req.body.email || '').trim();
-  const phone = String(req.body.phone || '').trim();
-  const subject = String(req.body.subject || '').trim();
-  const message = String(req.body.message || '').trim();
+app.post('/api/contact', contactLimiter, asyncHandler(async (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 120);
+  const email = String(req.body.email || '').trim().slice(0, 160);
+  const phone = String(req.body.phone || '').trim().slice(0, 40);
+  const subject = String(req.body.subject || '').trim().slice(0, 140);
+  const message = String(req.body.message || '').trim().slice(0, 2500);
 
   if (name.length < 2) return res.status(400).json({ error: 'Please enter your name.' });
   if (message.length < 5) return res.status(400).json({ error: 'Please enter your message.' });
@@ -1502,14 +1688,17 @@ let cloudinaryUsageCache = { data: null, ts: 0 };
 
 async function getCloudinaryStorageSummary() {
   const now = Date.now();
-  if (cloudinaryUsageCache.data && now - cloudinaryUsageCache.ts < 60 * 1000) {
+  if (cloudinaryUsageCache.data && now - cloudinaryUsageCache.ts < 5 * 60 * 1000) {
     return cloudinaryUsageCache.data;
   }
   const fallback = { configured: isCloudinaryConfigured(), usedBytes: 0, limitBytes: 25 * 1024 * 1024 * 1024, objects: 0, plan: 'Free', error: null };
   if (!isCloudinaryConfigured()) return fallback;
   try {
     const { cloudinary } = require('./cloudinary');
-    const u = await cloudinary.api.usage();
+    const u = await Promise.race([
+      cloudinary.api.usage(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Usage check timed out')), 3000)),
+    ]);
     const usedBytes = Number(u?.storage?.usage || 0);
     const limitCredits = Number(u?.credits?.limit || 25);
     const limitBytes = Math.max(1, limitCredits) * 1024 * 1024 * 1024;
@@ -1524,7 +1713,7 @@ async function getCloudinaryStorageSummary() {
     cloudinaryUsageCache = { data, ts: now };
     return data;
   } catch (err) {
-    return { ...fallback, error: err?.message || 'Unavailable' };
+    return cloudinaryUsageCache.data || { ...fallback, error: err?.message || 'Unavailable' };
   }
 }
 
@@ -1758,7 +1947,38 @@ app.put('/api/admin/settings', requireAdmin, asyncHandler(async (req, res) => {
     }
     await setSetting(db, key, val);
   }
+  invalidatePublicCache('settings', 'sitemap');
   res.json({ settings: await getSettings(db) });
+}));
+
+app.put('/api/admin/password', requireAdmin, loginIpLimiter, asyncHandler(async (req, res) => {
+  const currentPassword = String(req.body.current_password || '');
+  const newPassword = String(req.body.new_password || '');
+  if (!currentPassword) {
+    return res.status(400).json({ error: 'Please enter your current password.' });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  }
+  if (newPassword.length > 128) {
+    return res.status(400).json({ error: 'Password is too long.' });
+  }
+
+  const row = await db.get('SELECT id, password_hash FROM users WHERE id = ?', req.user.id);
+  if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+
+  const { parseCookies, SESSION_COOKIE } = require('./auth');
+  const currentToken = parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
+  await db.batch([
+    { sql: 'UPDATE users SET password_hash = ? WHERE id = ?', args: [hashPassword(newPassword), req.user.id] },
+    currentToken
+      ? { sql: 'DELETE FROM sessions WHERE user_id = ? AND token != ?', args: [req.user.id, currentToken] }
+      : { sql: 'DELETE FROM sessions WHERE user_id = ?', args: [req.user.id] },
+  ]);
+
+  res.json({ ok: true, message: 'Password updated successfully.' });
 }));
 
 app.post('/api/admin/settings/hero-desktop-image', requireAdmin, (req, res) => {
@@ -1771,6 +1991,7 @@ app.post('/api/admin/settings/hero-desktop-image', requireAdmin, (req, res) => {
       const newUrl = await uploadToCloud(req.file, 'branding');
       await setSetting(db, 'hero_desktop_image', newUrl);
       if (oldUrl && oldUrl !== newUrl) await deleteByUrl(oldUrl);
+      invalidatePublicCache('settings');
       res.json({ url: newUrl, settings: await getSettings(db) });
     } catch (e) {
       console.error('Upload desktop hero image error:', e);
@@ -1784,6 +2005,7 @@ app.delete('/api/admin/settings/hero-desktop-image', requireAdmin, asyncHandler(
   const oldUrl = existing?.value || '';
   await setSetting(db, 'hero_desktop_image', '');
   if (oldUrl) await deleteByUrl(oldUrl);
+  invalidatePublicCache('settings');
   res.json({ ok: true, settings: await getSettings(db) });
 }));
 
@@ -1797,6 +2019,7 @@ app.post('/api/admin/settings/hero-mobile-image', requireAdmin, (req, res) => {
       const newUrl = await uploadToCloud(req.file, 'branding');
       await setSetting(db, 'hero_mobile_image', newUrl);
       if (oldUrl && oldUrl !== newUrl) await deleteByUrl(oldUrl);
+      invalidatePublicCache('settings');
       res.json({ url: newUrl, settings: await getSettings(db) });
     } catch (e) {
       console.error('Upload mobile hero image error:', e);
@@ -1810,6 +2033,7 @@ app.delete('/api/admin/settings/hero-mobile-image', requireAdmin, asyncHandler(a
   const oldUrl = existing?.value || '';
   await setSetting(db, 'hero_mobile_image', '');
   if (oldUrl) await deleteByUrl(oldUrl);
+  invalidatePublicCache('settings');
   res.json({ ok: true, settings: await getSettings(db) });
 }));
 
@@ -1834,14 +2058,18 @@ app.get('/api/admin/listings', requireAdmin, asyncHandler(async (req, res) => {
 
 app.patch('/api/admin/listings/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid listing ID.' });
+  }
   const existing = await db.get('SELECT * FROM listings WHERE id = ?', id);
   if (!existing) return res.status(404).json({ error: 'Listing not found.' });
 
   const isFeatured =
     req.body.is_featured !== undefined ? (req.body.is_featured ? 1 : 0) : existing.is_featured;
-  const status = ['active', 'rented', 'pending', 'hidden'].includes(req.body.status)
-    ? req.body.status
-    : existing.status;
+  if (req.body.status !== undefined && !['active', 'rented', 'pending', 'hidden'].includes(req.body.status)) {
+    return res.status(400).json({ error: 'Invalid listing status.' });
+  }
+  const status = req.body.status !== undefined ? req.body.status : existing.status;
 
   let lat = existing.lat;
   let lng = existing.lng;
@@ -1860,11 +2088,24 @@ app.patch('/api/admin/listings/:id', requireAdmin, asyncHandler(async (req, res)
     lng = n;
   }
 
-  const provinceId =
+  let provinceId =
     req.body.province_id !== undefined ? Number(req.body.province_id) || null : existing.province_id;
-  const districtId =
+  let districtId =
     req.body.district_id !== undefined ? Number(req.body.district_id) || null : existing.district_id;
   const areaId = req.body.area_id !== undefined ? Number(req.body.area_id) || null : existing.area_id;
+  if (areaId) {
+    const areaRow = await db.get(
+      `SELECT a.district_id, d.province_id
+       FROM areas a
+       JOIN districts d ON d.id = a.district_id
+       WHERE a.id = ?`,
+      areaId
+    );
+    if (areaRow) {
+      districtId = areaRow.district_id;
+      provinceId = areaRow.province_id;
+    }
+  }
   const addressLine =
     req.body.address_line !== undefined ? String(req.body.address_line).trim() : existing.address_line;
 
@@ -1897,6 +2138,7 @@ app.patch('/api/admin/listings/:id', requireAdmin, asyncHandler(async (req, res)
      WHERE l.id = ?`,
     id
   );
+  invalidatePublicCache('stats', 'sitemap');
   res.json({ listing: (await hydrateListings([updated]))[0] });
 }));
 
@@ -1925,30 +2167,40 @@ app.get('/api/admin/users', requireAdmin, asyncHandler(async (_req, res) => {
 
 app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
+  }
   const existing = await db.get('SELECT * FROM users WHERE id = ?', id);
   if (!existing) return res.status(404).json({ error: 'User not found.' });
 
+  if (req.body.account_type !== undefined && !['vehicle', 'house', 'both'].includes(req.body.account_type)) {
+    return res.status(400).json({ error: 'Invalid account type.' });
+  }
+  if (req.body.approval_status !== undefined && !['pending', 'approved', 'denied'].includes(req.body.approval_status)) {
+    return res.status(400).json({ error: 'Invalid approval status.' });
+  }
+  if (req.body.role !== undefined && req.body.role !== 'admin' && req.body.role !== 'user') {
+    return res.status(400).json({ error: 'Invalid user role.' });
+  }
+  if (req.body.status !== undefined && req.body.status !== 'active' && req.body.status !== 'suspended') {
+    return res.status(400).json({ error: 'Invalid account status.' });
+  }
+
   const isShop = req.body.is_shop !== undefined ? (req.body.is_shop ? 1 : 0) : existing.is_shop;
-  const isFeaturedShop =
+  let isFeaturedShop =
     req.body.is_featured_shop !== undefined
       ? req.body.is_featured_shop
         ? 1
         : 0
       : existing.is_featured_shop;
+  if (!isShop) isFeaturedShop = 0;
   const isVerified =
     req.body.is_verified !== undefined ? (req.body.is_verified ? 1 : 0) : existing.is_verified;
-  const accountType = ['vehicle', 'house', 'both'].includes(req.body.account_type)
-    ? req.body.account_type
-    : existing.account_type || 'both';
-  const approvalStatus = ['pending', 'approved', 'denied'].includes(req.body.approval_status)
-    ? req.body.approval_status
-    : existing.approval_status || 'approved';
-  const role =
-    req.body.role === 'admin' || req.body.role === 'user' ? req.body.role : existing.role;
-  const status =
-    req.body.status === 'active' || req.body.status === 'suspended'
-      ? req.body.status
-      : existing.status;
+  const accountType = req.body.account_type !== undefined ? req.body.account_type : existing.account_type || 'both';
+  const approvalStatus =
+    req.body.approval_status !== undefined ? req.body.approval_status : existing.approval_status || 'approved';
+  const role = req.body.role !== undefined ? req.body.role : existing.role;
+  const status = req.body.status !== undefined ? req.body.status : existing.status;
 
   const parseOverride = (v, fallback) => {
     if (v === undefined) return fallback;
@@ -1991,16 +2243,26 @@ app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =>
   }
   if (req.body.approval_status === 'approved' || req.body.approval_status === 'denied') {
     await db.run(
-      "UPDATE contact_messages SET is_read = 1 WHERE subject = 'New Account Approval' AND email = ?",
+      "UPDATE contact_messages SET is_read = 1 WHERE subject = 'New Account Approval' AND LOWER(email) = LOWER(?)",
+      existing.email
+    );
+  }
+  if (req.body.is_verified === true || req.body.is_verified === 1 || req.body.is_verified === '1') {
+    await db.run(
+      "UPDATE contact_messages SET is_read = 1 WHERE subject IN ('Shop Verification Request', 'Rental Verification Request') AND LOWER(email) = LOWER(?)",
       existing.email
     );
   }
 
+  invalidatePublicCache('stats', 'sitemap');
   res.json({ ok: true });
 }));
 
 app.delete('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
+  }
   if (id === req.user.id) {
     return res.status(400).json({ error: 'You cannot delete your own account.' });
   }
@@ -2010,9 +2272,15 @@ app.delete('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =
     'SELECT li.image_url FROM listing_images li JOIN listings l ON l.id = li.listing_id WHERE l.user_id = ?',
     id
   );
-  await db.run('DELETE FROM users WHERE id = ?', id);
+  await db.batch([
+    { sql: 'DELETE FROM sessions WHERE user_id = ?', args: [id] },
+    { sql: 'DELETE FROM listing_images WHERE listing_id IN (SELECT id FROM listings WHERE user_id = ?)', args: [id] },
+    { sql: 'DELETE FROM listings WHERE user_id = ?', args: [id] },
+    { sql: 'DELETE FROM users WHERE id = ?', args: [id] },
+  ]);
   await deleteByUrl(user.avatar_url);
   for (const img of imgs) await deleteByUrl(img.image_url);
+  invalidatePublicCache('stats', 'sitemap');
   res.json({ ok: true });
 }));
 
@@ -2023,6 +2291,7 @@ app.post('/api/admin/provinces', requireAdmin, asyncHandler(async (req, res) => 
   if (!name) return res.status(400).json({ error: 'Province name is required.' });
   try {
     const r = await db.run('INSERT INTO provinces (name, sort_order) VALUES (?, ?)', name, sortOrder);
+    invalidatePublicCache('locations', 'stats');
     res.status(201).json({ id: r.lastInsertRowid, locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Province already exists.' });
@@ -2031,11 +2300,15 @@ app.post('/api/admin/provinces', requireAdmin, asyncHandler(async (req, res) => 
 
 app.put('/api/admin/provinces/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid province ID.' });
+  const existing = await db.get('SELECT * FROM provinces WHERE id = ?', id);
+  if (!existing) return res.status(404).json({ error: 'Province not found.' });
   const name = String(req.body.name || '').trim();
-  const sortOrder = Number(req.body.sort_order) || 0;
+  const sortOrder = req.body.sort_order !== undefined ? Number(req.body.sort_order) || 0 : existing.sort_order;
   if (!name) return res.status(400).json({ error: 'Province name is required.' });
   try {
     await db.run('UPDATE provinces SET name = ?, sort_order = ? WHERE id = ?', name, sortOrder, id);
+    invalidatePublicCache('locations');
     res.json({ locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Province name already exists.' });
@@ -2043,7 +2316,16 @@ app.put('/api/admin/provinces/:id', requireAdmin, asyncHandler(async (req, res) 
 }));
 
 app.delete('/api/admin/provinces/:id', requireAdmin, asyncHandler(async (req, res) => {
-  await db.run('DELETE FROM provinces WHERE id = ?', Number(req.params.id));
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid province ID.' });
+  await db.batch([
+    { sql: 'UPDATE listings SET province_id = NULL, district_id = NULL, area_id = NULL WHERE province_id = ?', args: [id] },
+    { sql: 'UPDATE users SET area_id = NULL WHERE area_id IN (SELECT a.id FROM areas a JOIN districts d ON d.id = a.district_id WHERE d.province_id = ?)', args: [id] },
+    { sql: 'DELETE FROM areas WHERE district_id IN (SELECT id FROM districts WHERE province_id = ?)', args: [id] },
+    { sql: 'DELETE FROM districts WHERE province_id = ?', args: [id] },
+    { sql: 'DELETE FROM provinces WHERE id = ?', args: [id] },
+  ]);
+  invalidatePublicCache('locations', 'stats', 'sitemap');
   res.json({ locations: await getLocationsTree() });
 }));
 
@@ -2061,6 +2343,7 @@ app.post('/api/admin/districts', requireAdmin, asyncHandler(async (req, res) => 
       name,
       sortOrder
     );
+    invalidatePublicCache('locations');
     res.status(201).json({ id: r.lastInsertRowid, locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'District already exists in that province.' });
@@ -2069,20 +2352,21 @@ app.post('/api/admin/districts', requireAdmin, asyncHandler(async (req, res) => 
 
 app.put('/api/admin/districts/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid district ID.' });
+  const existing = await db.get('SELECT * FROM districts WHERE id = ?', id);
+  if (!existing) return res.status(404).json({ error: 'District not found.' });
   const provinceId = Number(req.body.province_id);
   const name = String(req.body.name || '').trim();
-  const sortOrder = Number(req.body.sort_order) || 0;
+  const sortOrder = req.body.sort_order !== undefined ? Number(req.body.sort_order) || 0 : existing.sort_order;
   if (!provinceId || !name) {
     return res.status(400).json({ error: 'Province and district name are required.' });
   }
   try {
-    await db.run(
-      'UPDATE districts SET province_id = ?, name = ?, sort_order = ? WHERE id = ?',
-      provinceId,
-      name,
-      sortOrder,
-      id
-    );
+    await db.batch([
+      { sql: 'UPDATE districts SET province_id = ?, name = ?, sort_order = ? WHERE id = ?', args: [provinceId, name, sortOrder, id] },
+      { sql: 'UPDATE listings SET province_id = ? WHERE district_id = ?', args: [provinceId, id] },
+    ]);
+    invalidatePublicCache('locations');
     res.json({ locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'District already exists in that province.' });
@@ -2090,7 +2374,15 @@ app.put('/api/admin/districts/:id', requireAdmin, asyncHandler(async (req, res) 
 }));
 
 app.delete('/api/admin/districts/:id', requireAdmin, asyncHandler(async (req, res) => {
-  await db.run('DELETE FROM districts WHERE id = ?', Number(req.params.id));
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid district ID.' });
+  await db.batch([
+    { sql: 'UPDATE listings SET district_id = NULL, area_id = NULL WHERE district_id = ?', args: [id] },
+    { sql: 'UPDATE users SET area_id = NULL WHERE area_id IN (SELECT id FROM areas WHERE district_id = ?)', args: [id] },
+    { sql: 'DELETE FROM areas WHERE district_id = ?', args: [id] },
+    { sql: 'DELETE FROM districts WHERE id = ?', args: [id] },
+  ]);
+  invalidatePublicCache('locations', 'stats', 'sitemap');
   res.json({ locations: await getLocationsTree() });
 }));
 
@@ -2114,6 +2406,7 @@ app.post('/api/admin/areas', requireAdmin, asyncHandler(async (req, res) => {
       zoom,
       sortOrder
     );
+    invalidatePublicCache('locations');
     res.status(201).json({ id: r.lastInsertRowid, locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Area already exists in that district.' });
@@ -2122,26 +2415,32 @@ app.post('/api/admin/areas', requireAdmin, asyncHandler(async (req, res) => {
 
 app.put('/api/admin/areas/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid area ID.' });
+  const existing = await db.get('SELECT * FROM areas WHERE id = ?', id);
+  if (!existing) return res.status(404).json({ error: 'Area not found.' });
   const districtId = Number(req.body.district_id);
   const name = String(req.body.name || '').trim();
   const lat = req.body.lat !== undefined && req.body.lat !== '' ? Number(req.body.lat) : null;
   const lng = req.body.lng !== undefined && req.body.lng !== '' ? Number(req.body.lng) : null;
-  const zoom = Number(req.body.zoom) || 14;
-  const sortOrder = Number(req.body.sort_order) || 0;
+  const zoom = req.body.zoom !== undefined ? Number(req.body.zoom) || 14 : existing.zoom || 14;
+  const sortOrder = req.body.sort_order !== undefined ? Number(req.body.sort_order) || 0 : existing.sort_order;
   if (!districtId || !name) {
     return res.status(400).json({ error: 'District and area name are required.' });
   }
+  const distRow = await db.get('SELECT province_id FROM districts WHERE id = ?', districtId);
+  if (!distRow) return res.status(400).json({ error: 'Selected district not found.' });
   try {
-    await db.run(
-      'UPDATE areas SET district_id = ?, name = ?, lat = ?, lng = ?, zoom = ?, sort_order = ? WHERE id = ?',
-      districtId,
-      name,
-      Number.isFinite(lat) ? lat : null,
-      Number.isFinite(lng) ? lng : null,
-      zoom,
-      sortOrder,
-      id
-    );
+    await db.batch([
+      {
+        sql: 'UPDATE areas SET district_id = ?, name = ?, lat = ?, lng = ?, zoom = ?, sort_order = ? WHERE id = ?',
+        args: [districtId, name, Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null, zoom, sortOrder, id],
+      },
+      {
+        sql: 'UPDATE listings SET district_id = ?, province_id = ? WHERE area_id = ?',
+        args: [districtId, distRow.province_id, id],
+      },
+    ]);
+    invalidatePublicCache('locations', 'stats', 'sitemap');
     res.json({ locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Area already exists in that district.' });
@@ -2149,7 +2448,14 @@ app.put('/api/admin/areas/:id', requireAdmin, asyncHandler(async (req, res) => {
 }));
 
 app.delete('/api/admin/areas/:id', requireAdmin, asyncHandler(async (req, res) => {
-  await db.run('DELETE FROM areas WHERE id = ?', Number(req.params.id));
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid area ID.' });
+  await db.batch([
+    { sql: 'UPDATE listings SET area_id = NULL WHERE area_id = ?', args: [id] },
+    { sql: 'UPDATE users SET area_id = NULL WHERE area_id = ?', args: [id] },
+    { sql: 'DELETE FROM areas WHERE id = ?', args: [id] },
+  ]);
+  invalidatePublicCache('locations', 'stats', 'sitemap');
   res.json({ locations: await getLocationsTree() });
 }));
 
@@ -2180,7 +2486,7 @@ app.post('/api/admin/banners', requireAdmin, (req, res) => {
       const title = String(req.body.title || '').trim();
       const subtitle = String(req.body.subtitle || '').trim();
       const ctaText = String(req.body.cta_text || '').trim();
-      const linkUrl = String(req.body.link_url || '').trim();
+      const linkUrl = sanitizeLinkUrl(req.body.link_url, '/contact');
       const theme = ['dark', 'yellow', 'light'].includes(req.body.theme) ? req.body.theme : 'dark';
       const isActive =
         req.body.is_active === '0' || req.body.is_active === 'false' || req.body.is_active === false
@@ -2207,6 +2513,7 @@ app.post('/api/admin/banners', requireAdmin, (req, res) => {
         isActive,
         sortOrder
       );
+      invalidatePublicCache('banners');
       res.status(201).json({ id: r.lastInsertRowid });
     } catch (e) {
       console.error('Create banner error:', e);
@@ -2217,6 +2524,7 @@ app.post('/api/admin/banners', requireAdmin, (req, res) => {
 
 app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid banner ID.' });
   const existing = await db.get('SELECT * FROM ad_banners WHERE id = ?', id);
   if (!existing) return res.status(404).json({ error: 'Banner not found.' });
 
@@ -2232,9 +2540,10 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
         ? req.body.slot
         : existing.slot;
       const title = String(req.body.title ?? existing.title).trim();
+      if (!title) return res.status(400).json({ error: 'Banner title is required.' });
       const subtitle = String(req.body.subtitle ?? existing.subtitle).trim();
       const ctaText = String(req.body.cta_text ?? existing.cta_text).trim();
-      const linkUrl = String(req.body.link_url ?? existing.link_url).trim();
+      const linkUrl = req.body.link_url !== undefined ? sanitizeLinkUrl(req.body.link_url, '') : existing.link_url;
       const theme = ['dark', 'yellow', 'light'].includes(req.body.theme)
         ? req.body.theme
         : existing.theme;
@@ -2288,6 +2597,7 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
         sortOrder,
         id
       );
+      invalidatePublicCache('banners');
       res.json({ ok: true });
     } catch (e) {
       console.error('Update banner error:', e);
@@ -2298,12 +2608,13 @@ app.put('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) =>
 
 app.delete('/api/admin/banners/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid banner ID.' });
   const existing = await db.get('SELECT image_url, mobile_image_url FROM ad_banners WHERE id = ?', id);
-  if (existing) {
-    await deleteByUrl(existing.image_url);
-    await deleteByUrl(existing.mobile_image_url);
-    await db.run('DELETE FROM ad_banners WHERE id = ?', id);
-  }
+  if (!existing) return res.status(404).json({ error: 'Banner not found.' });
+  await deleteByUrl(existing.image_url);
+  await deleteByUrl(existing.mobile_image_url);
+  await db.run('DELETE FROM ad_banners WHERE id = ?', id);
+  invalidatePublicCache('banners');
   res.json({ ok: true });
 }));
 
@@ -2321,13 +2632,18 @@ app.get('/api/admin/messages', requireAdmin, asyncHandler(async (_req, res) => {
 
 app.patch('/api/admin/messages/:id', requireAdmin, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid message ID.' });
   const isRead = req.body.is_read ? 1 : 0;
-  await db.run('UPDATE contact_messages SET is_read = ? WHERE id = ?', isRead, id);
+  const r = await db.run('UPDATE contact_messages SET is_read = ? WHERE id = ?', isRead, id);
+  if (!r.changes) return res.status(404).json({ error: 'Message not found.' });
   res.json({ ok: true });
 }));
 
 app.delete('/api/admin/messages/:id', requireAdmin, asyncHandler(async (req, res) => {
-  await db.run('DELETE FROM contact_messages WHERE id = ?', Number(req.params.id));
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid message ID.' });
+  const r = await db.run('DELETE FROM contact_messages WHERE id = ?', id);
+  if (!r.changes) return res.status(404).json({ error: 'Message not found.' });
   res.json({ ok: true });
 }));
 
@@ -2347,24 +2663,136 @@ function escapeHtmlAttr(str) {
 
 const INDEX_HTML_TEMPLATE = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
 
-// Server-side Open Graph / Twitter Card meta injection for listing previews
+// Dynamic robots.txt & sitemap.xml for search engines
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain').set('Cache-Control', 'public, max-age=3600').send(buildRobotsTxt(safeOrigin(req)));
+});
+
+app.get('/sitemap.xml', asyncHandler(async (req, res) => {
+  const origin = safeOrigin(req);
+  const xml = await hotCache.wrap(`sitemap:${origin}`, 5 * 60 * 1000, async () => {
+    const [listings, users] = await Promise.all([
+      db.all(
+        `SELECT l.id, l.updated_at, l.created_at
+         FROM listings l
+         JOIN users u ON u.id = l.user_id
+         WHERE l.status IN ('active', 'rented') AND u.status = 'active' AND u.approval_status = 'approved'
+         ORDER BY l.updated_at DESC, l.id DESC`
+      ),
+      db.all(
+        `SELECT id, created_at
+         FROM users
+         WHERE status = 'active' AND approval_status = 'approved'
+           AND (is_shop = 1 OR is_featured_shop = 1 OR EXISTS (SELECT 1 FROM listings l WHERE l.user_id = users.id AND l.status IN ('active', 'rented')))
+         ORDER BY id DESC`
+      ),
+    ]);
+    return buildSitemapXml(origin, listings, users);
+  });
+  res.type('application/xml').set('Cache-Control', 'public, max-age=300').send(xml);
+}));
+
+// SSR SEO metadata & JSON-LD for core public pages
+const STATIC_SEO = {
+  '/': async (origin) => {
+    const settings = await hotCache.wrap('settings', 30_000, () => getSettings(db));
+    return {
+      path: '/',
+      title: `${settings.site_name || 'Thihariya Rent'} | Vehicles & Properties for Rent in Gampaha`,
+      description:
+        settings.hero_subtitle ||
+        'Rent cars, vans, three-wheelers, bikes, houses, and annexes directly from owners in Thihariya, Kalagedihena, Nittambuwa, and Udugoda.',
+      jsonLd: buildHomeJsonLd(origin, settings),
+    };
+  },
+  '/listings': async (origin) => ({
+    path: '/listings',
+    title: 'All Vehicles & Properties for Rent | Thihariya Rent',
+    description:
+      'Browse verified cars, vans, bikes, tuk-tuks, houses, annexes, and commercial shops for rent across Thihariya and Gampaha District.',
+    jsonLd: buildBreadcrumbJsonLd(origin, [
+      { name: 'Home', path: '/' },
+      { name: 'Listings', path: '/listings' },
+    ]),
+  }),
+  '/map': async (origin) => ({
+    path: '/map',
+    title: 'Rental Map | Thihariya, Kalagedihena, Nittambuwa & Udugoda',
+    description:
+      'Explore vehicles and properties for rent on an interactive local map of Thihariya and surrounding Gampaha District towns.',
+    jsonLd: buildBreadcrumbJsonLd(origin, [
+      { name: 'Home', path: '/' },
+      { name: 'Map', path: '/map' },
+    ]),
+  }),
+  '/about': async (origin) => {
+    const settings = await hotCache.wrap('settings', 30_000, () => getSettings(db));
+    return {
+      path: '/about',
+      title: `About ${settings.site_name || 'Thihariya Rent'} | Local Rental Directory`,
+      description:
+        settings.about_intro ||
+        'Thihariya Rent connects vehicle owners, landlords, and renters directly in Thihariya with zero broker commissions.',
+      jsonLd: buildBreadcrumbJsonLd(origin, [
+        { name: 'Home', path: '/' },
+        { name: 'About', path: '/about' },
+      ]),
+    };
+  },
+  '/contact': async (origin) => ({
+    path: '/contact',
+    title: 'Contact Thihariya Rent | Advertising & Support',
+    description:
+      'Contact Thihariya Rent for rental verification, banner advertising, upload limit increases, or listing support.',
+    jsonLd: buildBreadcrumbJsonLd(origin, [
+      { name: 'Home', path: '/' },
+      { name: 'Contact', path: '/contact' },
+    ]),
+  }),
+};
+
+const NOINDEX_SEO = new Set(['/admin', '/dashboard', '/login', '/register']);
+
+// Server-side Open Graph / Twitter Card / JSON-LD meta injection for listing previews
 app.get('/listings/:id', asyncHandler(async (req, res) => {
+  const origin = safeOrigin(req);
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
-    return res.type('html').send(INDEX_HTML_TEMPLATE);
+    return res.status(404).type('html').send(
+      injectPageSeo(INDEX_HTML_TEMPLATE, {
+        origin,
+        path: '/listings',
+        title: 'Listing Not Found | Thihariya Rent',
+        description: 'This rental listing could not be found.',
+        robots: 'noindex, follow',
+      })
+    );
   }
   const row = await db.get(
-    `SELECT l.id, l.category, l.title, l.description, l.price, l.price_unit, l.details_json,
+    `SELECT l.id, l.category, l.title, l.description, l.price, l.price_unit, l.status, l.details_json,
             a.name AS area_name, d.name AS district_name,
             (SELECT image_url FROM listing_images li WHERE li.listing_id = l.id ORDER BY li.sort_order ASC, li.id ASC LIMIT 1) AS thumbnail
      FROM listings l
+     JOIN users u ON u.id = l.user_id
      LEFT JOIN areas a ON a.id = l.area_id
      LEFT JOIN districts d ON d.id = a.district_id
-     WHERE l.id = ?`,
+     WHERE l.id = ? AND l.status IN ('active', 'rented') AND u.status = 'active' AND u.approval_status = 'approved'`,
     id
   );
 
-  if (!row) return res.type('html').send(INDEX_HTML_TEMPLATE);
+  if (!row) {
+    const canSeeHidden = req.user && req.user.role === 'admin';
+    if (canSeeHidden) return res.type('html').send(INDEX_HTML_TEMPLATE);
+    return res.status(404).type('html').send(
+      injectPageSeo(INDEX_HTML_TEMPLATE, {
+        origin,
+        path: '/listings',
+        title: 'Listing Not Found | Thihariya Rent',
+        description: 'This rental listing is no longer available.',
+        robots: 'noindex, follow',
+      })
+    );
+  }
 
   let details = {};
   try {
@@ -2372,10 +2800,6 @@ app.get('/listings/:id', asyncHandler(async (req, res) => {
   } catch {
     details = {};
   }
-
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] || req.get('host') || `localhost:${PORT}`).split(',')[0].trim();
-  const origin = `${proto}://${host}`;
 
   const unit = row.price_unit === 'day' ? '/ day' : row.price_unit === 'week' ? '/ week' : '/ month';
   const priceText = `Rs. ${Number(row.price || 0).toLocaleString('en-LK', { maximumFractionDigits: 0 })} ${unit}`;
@@ -2392,43 +2816,40 @@ app.get('/listings/:id', asyncHandler(async (req, res) => {
   const ogDesc =
     [specBits.filter(Boolean).join(' | '), shortDesc].filter(Boolean).join(' - ') ||
     'View photos and owner contact details on Thihariya Rent.';
-  const ogTitle = `${row.title} | ${priceText}`;
-  const pageUrl = `${origin}/listings/${row.id}`;
-  const rawImg = row.thumbnail || '/images/hero-banner.jpg';
-  const ogImage = /^https?:\/\//i.test(rawImg)
-    ? rawImg
-    : `${origin}${rawImg.startsWith('/') ? '' : '/'}${rawImg}`;
+  const ogTitle = `${row.title} | ${priceText} | Thihariya Rent`;
 
-  const ogMetaTags = [
-    `<meta name="description" content="${escapeHtmlAttr(ogDesc)}" />`,
-    `<meta property="og:type" content="website" />`,
-    `<meta property="og:site_name" content="Thihariya Rent" />`,
-    `<meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`,
-    `<meta property="og:description" content="${escapeHtmlAttr(ogDesc)}" />`,
-    `<meta property="og:url" content="${escapeHtmlAttr(pageUrl)}" />`,
-    `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
-    `<meta property="og:image:alt" content="${escapeHtmlAttr(row.title)}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />`,
-    `<meta name="twitter:description" content="${escapeHtmlAttr(ogDesc)}" />`,
-    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
-  ].join('\n  ');
-
-  const html = INDEX_HTML_TEMPLATE
-    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapeHtmlAttr(`${ogTitle} | Thihariya Rent`)}</title>`)
-    .replace(/<meta\s+name="description"[^>]*>/i, () => ogMetaTags);
-  res.type('html').send(html);
+  res.type('html').send(
+    injectPageSeo(INDEX_HTML_TEMPLATE, {
+      origin,
+      path: `/listings/${row.id}`,
+      title: ogTitle,
+      description: ogDesc,
+      image: row.thumbnail || '/images/hero-banner.jpg',
+      imageAlt: row.title,
+      ogType: 'website',
+      jsonLd: buildListingJsonLd(origin, row, details),
+    })
+  );
 }));
 
-// Server-side Open Graph / Twitter Card meta injection for owner profile previews
+// Server-side Open Graph / Twitter Card / JSON-LD meta injection for owner profile previews
 app.get('/users/:id', asyncHandler(async (req, res) => {
+  const origin = safeOrigin(req);
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
-    return res.type('html').send(INDEX_HTML_TEMPLATE);
+    return res.status(404).type('html').send(
+      injectPageSeo(INDEX_HTML_TEMPLATE, {
+        origin,
+        path: '/listings',
+        title: 'Rental Not Found | Thihariya Rent',
+        description: 'This rental profile could not be found.',
+        robots: 'noindex, follow',
+      })
+    );
   }
   const u = await db.get(
-    `SELECT u.id, u.name, u.shop_name, u.bio, u.avatar_url, a.name AS area_name, d.name AS district_name,
-            (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status != 'hidden') AS listing_count
+    `SELECT u.id, u.name, u.shop_name, u.phone, u.bio, u.avatar_url, a.name AS area_name, d.name AS district_name,
+            (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status IN ('active', 'rented')) AS listing_count
      FROM users u
      LEFT JOIN areas a ON a.id = u.area_id
      LEFT JOIN districts d ON d.id = a.district_id
@@ -2436,51 +2857,71 @@ app.get('/users/:id', asyncHandler(async (req, res) => {
     id
   );
 
-  if (!u) return res.type('html').send(INDEX_HTML_TEMPLATE);
+  if (!u) {
+    return res.status(404).type('html').send(
+      injectPageSeo(INDEX_HTML_TEMPLATE, {
+        origin,
+        path: '/listings',
+        title: 'Rental Not Found | Thihariya Rent',
+        description: 'This rental profile is no longer available.',
+        robots: 'noindex, follow',
+      })
+    );
+  }
 
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] || req.get('host') || `localhost:${PORT}`).split(',')[0].trim();
-  const origin = `${proto}://${host}`;
   const displayName = u.shop_name || u.name;
   const loc = [u.area_name, u.district_name].filter(Boolean).join(', ');
   const countTxt = `${u.listing_count || 0} listing${u.listing_count === 1 ? '' : 's'}`;
   const ogDesc = [loc, countTxt, String(u.bio || '').replace(/\s+/g, ' ').trim().slice(0, 130)]
     .filter(Boolean)
     .join(' | ');
-  const pageUrl = `${origin}/users/${u.id}`;
-  const rawImg = u.avatar_url || '/images/hero-banner.jpg';
-  const ogImage = /^https?:\/\//i.test(rawImg)
-    ? rawImg
-    : `${origin}${rawImg.startsWith('/') ? '' : '/'}${rawImg}`;
 
-  const ogMetaTags = [
-    `<meta name="description" content="${escapeHtmlAttr(ogDesc)}" />`,
-    `<meta property="og:type" content="profile" />`,
-    `<meta property="og:site_name" content="Thihariya Rent" />`,
-    `<meta property="og:title" content="${escapeHtmlAttr(`${displayName} | Thihariya Rent`)}" />`,
-    `<meta property="og:description" content="${escapeHtmlAttr(ogDesc)}" />`,
-    `<meta property="og:url" content="${escapeHtmlAttr(pageUrl)}" />`,
-    `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
-    `<meta property="og:image:alt" content="${escapeHtmlAttr(displayName)}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${escapeHtmlAttr(`${displayName} | Thihariya Rent`)}" />`,
-    `<meta name="twitter:description" content="${escapeHtmlAttr(ogDesc)}" />`,
-    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
-  ].join('\n  ');
-
-  const html = INDEX_HTML_TEMPLATE
-    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapeHtmlAttr(`${displayName} | Thihariya Rent`)}</title>`)
-    .replace(/<meta\s+name="description"[^>]*>/i, () => ogMetaTags);
-  res.type('html').send(html);
+  res.type('html').send(
+    injectPageSeo(INDEX_HTML_TEMPLATE, {
+      origin,
+      path: `/users/${u.id}`,
+      title: `${displayName} | Thihariya Rent`,
+      description: ogDesc,
+      image: u.avatar_url || '/images/hero-banner.jpg',
+      imageAlt: displayName,
+      ogType: 'profile',
+      jsonLd: buildUserJsonLd(origin, u),
+    })
+  );
 }));
 
-// SPA fallback for client routes (Express 5 syntax)
-app.get('/{*splat}', (_req, res) => {
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
-});
+// SPA fallback for client routes (Express 5 syntax) with route-aware SEO meta
+app.get('/{*splat}', asyncHandler(async (req, res) => {
+  const origin = safeOrigin(req);
+  const p = req.path === '/' ? '/' : req.path.replace(/\/+$/, '');
+  if (NOINDEX_SEO.has(p)) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    return res.type('html').send(
+      injectPageSeo(INDEX_HTML_TEMPLATE, {
+        origin,
+        path: p,
+        title: 'Thihariya Rent',
+        description: 'Manage your Thihariya Rent account.',
+        robots: 'noindex, nofollow',
+      })
+    );
+  }
+  const loader = STATIC_SEO[p];
+  if (loader) {
+    const meta = await loader(origin);
+    return res.type('html').send(injectPageSeo(INDEX_HTML_TEMPLATE, { origin, ...meta }));
+  }
+  res.type('html').send(INDEX_HTML_TEMPLATE);
+}));
 
 // Global error handler
 app.use((err, _req, res, _next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request body.' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request payload is too large.' });
+  }
   console.error('Server error:', err);
   if (res.headersSent) return;
   const msg = String(err?.message || '').toLowerCase();
@@ -2494,14 +2935,39 @@ app.use((err, _req, res, _next) => {
       code: 'DB_OFFLINE',
     });
   }
-  res.status(500).json({ error: err.message || 'Internal server error.' });
+  res.status(500).json({
+    error: IS_PROD ? 'Internal server error.' : err.message || 'Internal server error.',
+  });
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason);
 });
 
 async function start() {
   await initSchema(db);
-  app.listen(PORT, () => {
-    console.log(`Thihariya Rent server (Turso + Cloudinary + Firebase) running at http://localhost:${PORT}`);
+  await pruneExpiredSessions(db);
+  const pruneTimer = setInterval(() => pruneExpiredSessions(db), 60 * 60 * 1000);
+  pruneTimer.unref();
+
+  const server = app.listen(PORT, () => {
+    console.log(`Thihariya Rent server running at http://localhost:${PORT} (${IS_PROD ? 'production' : 'development'})`);
   });
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+
+  const shutdown = (sig) => {
+    console.log(`Received ${sig}, shutting down gracefully...`);
+    clearInterval(pruneTimer);
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 start().catch((err) => {

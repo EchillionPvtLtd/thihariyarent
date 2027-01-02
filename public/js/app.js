@@ -18,8 +18,17 @@ async function route() {
 
   const path = location.pathname;
   const params = new URLSearchParams(location.search);
-  const isAdminRoute = path === '/admin' || (path === '/dashboard' && state.user && state.user.role === 'admin');
+  const adminEditingListing =
+    path === '/dashboard' &&
+    Boolean(state.user && state.user.role === 'admin') &&
+    (params.has('edit') || params.get('tab') === 'new');
+  const isAdminRoute =
+    path === '/admin' || (path === '/dashboard' && state.user && state.user.role === 'admin' && !adminEditingListing);
+  const isAccountRoute = path === '/dashboard' && Boolean(state.user && (state.user.role !== 'admin' || adminEditingListing));
+  const isMapRoute = path === '/map';
   document.body.classList.toggle('is-admin-page', isAdminRoute);
+  document.body.classList.toggle('is-account-page', isAccountRoute);
+  document.body.classList.toggle('is-map-page', isMapRoute);
 
   renderHeader();
   renderFooter();
@@ -62,13 +71,13 @@ async function route() {
     return;
   }
   if (path === '/dashboard') {
-    if (state.user && state.user.role === 'admin') {
+    if (state.user && state.user.role === 'admin' && !adminEditingListing) {
       history.replaceState({}, '', '/admin');
       document.title = 'Admin Panel | Thihariya Rent';
       await renderAdmin(root, new URLSearchParams());
       return;
     }
-    document.title = 'My Dashboard | Thihariya Rent';
+    document.title = adminEditingListing ? 'Admin Listing Editor | Thihariya Rent' : 'My Dashboard | Thihariya Rent';
     await renderDashboard(root, params);
     return;
   }

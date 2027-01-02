@@ -1,7 +1,7 @@
-import { apiRequest, escapeHtml, formatPrice, formatUnit, icon, spinnerHtml, isPhoneView } from '../api.js';
+import { apiRequest, escapeHtml, formatPrice, formatUnit, icon, spinnerHtml, isPhoneView, PHONE_MEDIA } from '../api.js';
 import { state, navigate } from '../state.js';
 import { renderListingCard, renderShopCard, renderAdBanner } from '../components/cards.js';
-import { createPinIcon, buildPinPopupHtml, addTileLayer } from '../components/mapHelper.js';
+import { createPinIcon, buildPinPopupHtml, buildGroupPopupHtml, groupMapPins, addTileLayer } from '../components/mapHelper.js';
 
 export async function renderHome(root) {
   const settings = state.settings;
@@ -18,12 +18,28 @@ export async function renderHome(root) {
       ? rawMobileHero.replace(/['"\\()]/g, '')
       : '/images/hero-mobile-banner.jpg?v=14';
 
+  const mobileInit = isPhoneView();
+  const adCircle = (extraCls = '') =>
+    `<div class="ad-banner ad-banner-loading${extraCls ? ` ${extraCls}` : ''}" role="status" aria-label="Loading banner"><span class="spinner" aria-hidden="true"></span></div>`;
+  const initSideHtml = mobileInit ? '' : `<div class="hero-side-grid">${adCircle('ad-banner-side')}${adCircle('ad-banner-side')}</div>`;
+  const initAfterHeroHtml = mobileInit
+    ? `<div class="ad-grid">${adCircle()}${adCircle()}${adCircle()}</div>`
+    : `<div class="ad-grid ad-grid-3">${adCircle()}${adCircle()}${adCircle()}</div>`;
+  const initShopsPromoHtml = `<div class="ad-grid">${adCircle()}</div>`;
+  const initFeatAdsHtml = mobileInit
+    ? `<div class="ad-grid">${adCircle()}${adCircle()}</div>`
+    : `<div class="ad-grid ad-grid-3">${adCircle()}${adCircle()}${adCircle()}</div>`;
+
   root.innerHTML = `
     <div class="fold-screen">
       <section class="hero" style="background-image:url('${escapeHtml(safeDesktopHero)}')">
         <div class="container hero-inner">
           <div class="hero-main" style="background-image:url('${escapeHtml(safeDesktopHero)}')">
-            <div class="hero-photo-box${rawMobileHero ? ' has-custom-bg' : ''}" style="--hero-mobile-bg:url('${escapeHtml(safeMobileHero)}')">
+            <div class="hero-photo-box${rawMobileHero ? ' has-custom-bg' : ''}">
+              <picture class="hero-mobile-pic">
+                <source media="${PHONE_MEDIA}" srcset="${escapeHtml(safeMobileHero)}" />
+                <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" class="hero-mobile-img" decoding="async" />
+              </picture>
               <h1 class="hero-title">${escapeHtml(settings.hero_title || 'Rent Vehicles & Properties in Thihariya & Nearby')}</h1>
               <span class="hero-corner-cut hero-corner-cut-l" aria-hidden="true"></span>
               <span class="hero-corner-cut hero-corner-cut-r" aria-hidden="true"></span>
@@ -47,11 +63,11 @@ export async function renderHome(root) {
               ${waNum ? `<a href="https://wa.me/${escapeHtml(waNum)}" target="_blank" rel="noopener" aria-label="WhatsApp" title="WhatsApp">${icon.whatsappMono}</a>` : ''}
             </div>
           </div>
-          <aside class="hero-side-ads" id="slot-hero-side" aria-label="Hero promotions"></aside>
+          <aside class="hero-side-ads" id="slot-hero-side" aria-label="Hero promotions">${initSideHtml}</aside>
         </div>
       </section>
 
-      <div class="container ad-slot" id="slot-after-hero"></div>
+      <div class="container ad-slot" id="slot-after-hero">${initAfterHeroHtml}</div>
     </div>
 
     <section class="section">
@@ -69,7 +85,7 @@ export async function renderHome(root) {
       </div>
     </section>
 
-    <div class="container ad-slot" id="slot-after-featured-shops"></div>
+    <div class="container ad-slot" id="slot-after-featured-shops">${initShopsPromoHtml}</div>
 
     <section class="section section-soft">
       <div class="l-edge">
@@ -94,7 +110,7 @@ export async function renderHome(root) {
       </div>
     </section>
 
-    <div class="container ad-slot" id="slot-after-featured-listings"></div>
+    <div class="container ad-slot" id="slot-after-featured-listings">${initFeatAdsHtml}</div>
 
     <section class="section">
       <div class="l-edge">
@@ -484,12 +500,31 @@ export async function renderHome(root) {
   let stopHeroAds = null;
   let lastHeroAdsMode = '';
 
+  function bindBannerImageLoaders(scope) {
+    if (!scope) return;
+    scope.querySelectorAll('.ad-banner-img-wrap').forEach((wrap) => {
+      const img = wrap.querySelector('img');
+      if (!img) {
+        wrap.classList.remove('is-img-loading');
+        return;
+      }
+      const done = () => wrap.classList.remove('is-img-loading');
+      if (img.complete) {
+        done();
+      } else {
+        img.addEventListener('load', done, { once: true });
+        img.addEventListener('error', done, { once: true });
+      }
+    });
+  }
+
   function slideBannerSlot(slotEl, banner, dir = 1) {
     if (!slotEl || !banner) return;
     const track = slotEl.querySelector('.ad-swipe-track');
     if (!track) return;
     if (reduceMotion) {
       track.innerHTML = renderAdBanner(banner);
+      bindBannerImageLoaders(track);
       return;
     }
     const oldSlide = track.firstElementChild;
@@ -497,6 +532,7 @@ export async function renderHome(root) {
     temp.innerHTML = renderAdBanner(banner).trim();
     const newSlide = temp.firstElementChild;
     if (!newSlide) return;
+    bindBannerImageLoaders(temp);
 
     track.style.transition = 'none';
     if (dir >= 0) {
@@ -876,6 +912,18 @@ export async function renderHome(root) {
 
   mountHeroBanners();
   mountFeaturedBanners();
+  const shopsPromo = banners.filter((x) => x.slot === 'after-featured-shops');
+  const shopsPromoEl = document.getElementById('slot-after-featured-shops');
+  if (shopsPromoEl) {
+    if (shopsPromo.length) {
+      const gridCls = shopsPromo.length >= 3 ? 'ad-grid-3' : shopsPromo.length >= 2 ? 'ad-grid-2' : '';
+      shopsPromoEl.innerHTML = `<div class="ad-grid ${gridCls}">${shopsPromo.map(renderAdBanner).join('')}</div>`;
+    } else {
+      shopsPromoEl.innerHTML = '';
+    }
+  }
+  bindBannerImageLoaders(root);
+
   const onHeroResize = () => {
     if (!afterHeroEl || !afterHeroEl.isConnected) {
       window.removeEventListener('resize', onHeroResize);
@@ -887,17 +935,11 @@ export async function renderHome(root) {
     if (nextMode !== lastHeroAdsMode) {
       mountHeroBanners();
       mountFeaturedBanners();
+      bindBannerImageLoaders(root);
       renderFeaturedShops(currentShopMode);
     }
   };
   window.addEventListener('resize', onHeroResize, { passive: true });
-
-  const shopsPromo = banners.filter((x) => x.slot === 'after-featured-shops');
-  const shopsPromoEl = document.getElementById('slot-after-featured-shops');
-  if (shopsPromoEl && shopsPromo.length) {
-    const gridCls = shopsPromo.length >= 3 ? 'ad-grid-3' : shopsPromo.length >= 2 ? 'ad-grid-2' : '';
-    shopsPromoEl.innerHTML = `<div class="ad-grid ${gridCls}">${shopsPromo.map(renderAdBanner).join('')}</div>`;
-  }
 
   const mapBox = document.getElementById('home-map-preview');
   const pins = mapRes.pins || [];
@@ -907,12 +949,14 @@ export async function renderHome(root) {
     const zoom = Number(settings.map_default_zoom || 13);
     const map = L.map(mapBox, { scrollWheelZoom: false }).setView([lat, lng], zoom);
     addTileLayer(map);
+    const groups = groupMapPins(pins);
     const bounds = [];
-    pins.forEach((p) => {
-      L.marker([p.lat, p.lng], { icon: createPinIcon(p.category, p.price) })
+    groups.forEach((g) => {
+      const popupHtml = g.items.length > 1 ? buildGroupPopupHtml(g) : buildPinPopupHtml(g.items[0]);
+      L.marker([g.lat, g.lng], { icon: createPinIcon(g.category, g.items.length) })
         .addTo(map)
-        .bindPopup(buildPinPopupHtml(p), { maxWidth: 260, minWidth: 240, offset: [0, -2] });
-      bounds.push([p.lat, p.lng]);
+        .bindPopup(popupHtml, { maxWidth: 300, minWidth: 272, offset: [0, -2] });
+      bounds.push([g.lat, g.lng]);
     });
     if (bounds.length) map.fitBounds(bounds, { padding: [26, 26], maxZoom: 14 });
     setTimeout(() => map.invalidateSize(), 150);

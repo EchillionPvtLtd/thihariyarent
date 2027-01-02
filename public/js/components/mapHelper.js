@@ -1,4 +1,4 @@
-import { escapeHtml, formatPrice, formatUnit } from '../api.js';
+import { escapeHtml, formatPrice, formatUnit, initials, icon } from '../api.js';
 
 export function shortPriceLabel(price) {
   const n = Number(price);
@@ -11,66 +11,165 @@ export function shortPriceLabel(price) {
   return String(Math.round(n));
 }
 
-export function renderPinSvg(category, width = 34, height = 44) {
+export function renderPinSvg(category, width = 44, height = 60) {
   const isVehicle = category === 'vehicle';
-  const color = isVehicle ? '#e52424' : '#111111';
-  const letter = isVehicle ? 'V' : 'H';
-  return `<svg viewBox="0 0 36 46" width="${width}" height="${height}" aria-hidden="true">
-    <path d="M18 1C8.61 1 1 8.61 1 18c0 12.2 17 26.5 17 26.5S35 30.2 35 18C35 8.61 27.39 1 18 1z" fill="${color}" />
-    <circle cx="18" cy="17.5" r="10" fill="#fffdf8" />
-    <text x="18" y="17.8" text-anchor="middle" dominant-baseline="central" fill="${color}" font-family="Plus Jakarta Sans, Inter, sans-serif" font-size="12" font-weight="800">${letter}</text>
-  </svg>`;
+  const src = isVehicle ? '/images/pin-vehicle.png?v=1' : '/images/pin-house.png?v=1';
+  const alt = isVehicle ? 'Vehicle pin' : 'Property pin';
+  return `<img class="pin-img" src="${src}" width="${width}" height="${height}" alt="${alt}" draggable="false" />`;
 }
 
-export function createPinIcon(category) {
+export function createPinIcon(category, count = 1) {
   const isVehicle = category === 'vehicle';
   const cls = isVehicle ? 'pin-vehicle' : 'pin-house';
+  const showCount = isVehicle && Number(count) > 1;
   return L.divIcon({
     className: 'drop-pin-wrapper',
     html: `
-      <div class="drop-pin ${cls}">
-        <span class="drop-pin-shadow"></span>
-        ${renderPinSvg(category, 34, 44)}
+      <div class="drop-pin ${cls}${showCount ? ' has-count' : ''}">
+        ${showCount ? `<span class="drop-pin-count" aria-label="${Number(count)} vehicles">${Number(count)}</span>` : ''}
+        <span class="drop-pin-anchor" aria-hidden="true"></span>
+        <span class="drop-pin-shadow" aria-hidden="true"></span>
+        ${renderPinSvg(category, 44, 60)}
       </div>
     `,
-    iconSize: [34, 44],
-    iconAnchor: [17, 42],
-    popupAnchor: [0, -38],
+    iconSize: [44, 60],
+    iconAnchor: [22, 59],
+    popupAnchor: [0, showCount ? -64 : -56],
   });
+}
+
+/**
+ * Group vehicle pins sharing the same coordinates into one pin with count.
+ * Property pins stay individual.
+ */
+export function groupMapPins(pins) {
+  const groups = [];
+  const vehBuckets = new Map();
+  for (const p of pins || []) {
+    if (p.category === 'vehicle') {
+      const lat = Number(p.lat);
+      const lng = Number(p.lng);
+      const key = `v:${lat.toFixed(4)},${lng.toFixed(4)}`;
+      if (vehBuckets.has(key)) {
+        vehBuckets.get(key).items.push(p);
+      } else {
+        const g = { key, category: 'vehicle', lat, lng, items: [p] };
+        vehBuckets.set(key, g);
+        groups.push(g);
+      }
+    } else {
+      groups.push({ key: `h:${p.id}`, category: p.category, lat: Number(p.lat), lng: Number(p.lng), items: [p] });
+    }
+  }
+  return groups;
+}
+
+export function buildOwnerHeadHtml({ name, avatar = '', verified = false, sub = '', userId = null, countFallback = null, isSheet = false }) {
+  const safeName = name || 'Rental';
+  const avatarHtml =
+    countFallback != null
+      ? `<span class="mpg-avatar mpg-count-dot">${Number(countFallback)}</span>`
+      : avatar
+      ? `<img class="mpg-avatar" src="${escapeHtml(avatar)}" alt="${escapeHtml(safeName)}" />`
+      : `<span class="mpg-avatar">${escapeHtml(initials(safeName))}</span>`;
+  const inner = `
+    ${avatarHtml}
+    <div class="mpg-head-info">
+      <div class="mpg-name"><span>${escapeHtml(safeName)}</span>${verified ? icon.verifiedTick : ''}</div>
+      ${sub ? `<div class="mpg-sub">${sub}</div>` : ''}
+    </div>
+  `;
+  const cls = `mpg-head${isSheet ? ' mpg-sheet-head' : ''}`;
+  if (userId && countFallback == null) {
+    return `<a href="/users/${userId}" data-link class="${cls} mpg-head-link">${inner}</a>`;
+  }
+  return `<div class="${cls}">${inner}</div>`;
+}
+
+export function buildGroupPopupHtml(group) {
+  const items = group.items || [];
+  if (items.length === 1) return buildPinPopupHtml(items[0]);
+  const first = items[0];
+  const uniqueOwners = new Set(items.map((x) => x.user_id));
+  const singleOwner = uniqueOwners.size === 1;
+  const rentalName = singleOwner ? first.owner_shop_name || first.owner_name || 'Rental' : `${items.length} Vehicles Here`;
+  const subParts = [`${items.length} vehicle${items.length === 1 ? '' : 's'}`];
+  if (first.area_name) subParts.push(escapeHtml(first.area_name));
+
+  return `
+    <div class="mp-card mpg-card">
+      ${buildOwnerHeadHtml({
+        name: rentalName,
+        avatar: singleOwner ? first.owner_avatar || '' : '',
+        verified: singleOwner && Boolean(first.owner_is_verified),
+        sub: subParts.join(' &bull; '),
+        userId: singleOwner ? first.user_id : null,
+        countFallback: singleOwner ? null : items.length,
+      })}
+      <div class="mpg-list">
+        ${items
+          .map(
+            (v) => `
+          <a href="/listings/${v.id}" data-link class="mpg-item">
+            ${
+              v.thumbnail
+                ? `<img class="mpg-thumb" src="${escapeHtml(v.thumbnail)}" alt="${escapeHtml(v.title)}" />`
+                : `<span class="mpg-thumb mpg-thumb-empty">No</span>`
+            }
+            <span class="mpg-item-body">
+              <span class="mpg-item-title">${escapeHtml(v.title)}</span>
+              <span class="mpg-item-price">Rs. ${formatPrice(v.price)} <small>${formatUnit(v.price_unit)}</small></span>
+            </span>
+          </a>
+        `
+          )
+          .join('')}
+      </div>
+      ${singleOwner && first.user_id ? `<a href="/users/${first.user_id}" data-link class="mp-btn">View Rental Page</a>` : ''}
+    </div>
+  `;
 }
 
 export function buildPinPopupHtml(pin) {
   const isVeh = pin.category === 'vehicle';
   const sub = pin.sub_type || (isVeh ? 'Vehicle' : 'Property');
-  const loc = [pin.area_name, sub].filter(Boolean).join(' | ');
+  const ownerName = pin.owner_shop_name || pin.owner_name || 'Rental';
+  const headSub = [sub, pin.area_name].filter(Boolean).map(escapeHtml).join(' &bull; ');
+
   return `
     <div class="mp-card">
-      ${
-        pin.thumbnail
-          ? `<div class="mp-media">
-               <img src="${escapeHtml(pin.thumbnail)}" alt="${escapeHtml(pin.title)}" />
-               <span class="mp-badge ${isVeh ? 'mp-veh' : 'mp-house'}">${isVeh ? 'Vehicle' : 'Property'}</span>
-             </div>`
-          : ''
-      }
-      <div class="mp-body">
-        <div class="mp-price">Rs. ${formatPrice(pin.price)} <span>${formatUnit(pin.price_unit)}</span></div>
-        <div class="mp-title">${escapeHtml(pin.title)}</div>
-        ${loc ? `<div class="mp-meta">${escapeHtml(loc)}</div>` : ''}
-        <a href="/listings/${pin.id}" data-link class="mp-btn">View Listing</a>
+      ${buildOwnerHeadHtml({
+        name: ownerName,
+        avatar: pin.owner_avatar || '',
+        verified: Boolean(pin.owner_is_verified),
+        sub: headSub,
+        userId: pin.user_id || null,
+      })}
+      <div class="mp-row">
+        ${
+          pin.thumbnail
+            ? `<div class="mp-media">
+                 <img src="${escapeHtml(pin.thumbnail)}" alt="${escapeHtml(pin.title)}" />
+               </div>`
+            : `<div class="mp-media mp-media-empty">
+                 <span>No photo</span>
+               </div>`
+        }
+        <div class="mp-body">
+          <div class="mp-title">${escapeHtml(pin.title)}</div>
+          <div class="mp-price">Rs. ${formatPrice(pin.price)} <span>${formatUnit(pin.price_unit)}</span></div>
+        </div>
       </div>
+      <a href="/listings/${pin.id}" data-link class="mp-btn">View Listing</a>
     </div>
   `;
 }
 
 export function addTileLayer(map) {
-  L.tileLayer(
-    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-    {
-      maxZoom: 19,
-      attribution: 'Tiles &copy; Esri &mdash; Source: Esri, TomTom, Garmin, OpenStreetMap contributors',
-    }
-  ).addTo(map);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors',
+  }).addTo(map);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, cleanPhoneHref, toast, icon, isPhoneView } from '../api.js';
+import { apiRequest, escapeHtml, cleanPhoneHref, setButtonBusy, showAlert, toast, icon, isPhoneView } from '../api.js';
 import { state } from '../state.js';
 import { renderBannerSocial } from '../components/header.js';
 
@@ -600,8 +600,9 @@ export function renderContact(root) {
     e.preventDefault();
     const statusEl = document.getElementById('contact-status');
     const btn = document.getElementById('contact-submit');
+    if (btn?.disabled) return;
     statusEl.innerHTML = '';
-    btn.disabled = true;
+    const done = setButtonBusy(btn, 'Sending...');
     try {
       const fd = new FormData(form);
       await apiRequest('/api/contact', {
@@ -609,12 +610,12 @@ export function renderContact(root) {
         body: Object.fromEntries(fd.entries()),
       });
       form.reset();
-      statusEl.innerHTML = `<div class="alert alert-success">Thank you. Your message has been received by the admin.</div>`;
+      showAlert(statusEl, 'Thank you. Your message has been received by the admin.', 'success');
       toast('Message sent.');
     } catch (err) {
-      statusEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+      showAlert(statusEl, err.message);
     } finally {
-      btn.disabled = false;
+      done();
     }
   });
 }

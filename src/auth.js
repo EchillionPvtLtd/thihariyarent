@@ -46,8 +46,9 @@ function hashPassword(password) {
 }
 
 function verifyPassword(password, stored) {
-  if (!stored || !stored.includes(':')) return false;
+  if (typeof password !== 'string' || !password || !stored || !stored.includes(':')) return false;
   const [salt, keyHex] = stored.split(':');
+  if (!salt || !keyHex || !/^[0-9a-f]+$/i.test(keyHex) || keyHex.length % 2 !== 0) return false;
   const derived = crypto.scryptSync(password, salt, 64);
   const keyBuf = Buffer.from(keyHex, 'hex');
   if (derived.length !== keyBuf.length) return false;
@@ -61,29 +62,44 @@ function generateToken() {
 function parseCookies(cookieHeader) {
   const out = {};
   if (!cookieHeader) return out;
-  const parts = cookieHeader.split(';');
+  const parts = String(cookieHeader).split(';');
   for (const part of parts) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
-    const val = decodeURIComponent(part.slice(idx + 1).trim());
-    out[key] = val;
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
   }
   return out;
 }
 
-function setSessionCookie(res, token) {
+function setSessionCookie(res, token, req = null) {
   const maxAge = SESSION_TTL_DAYS * 24 * 60 * 60;
+  const isHttps =
+    process.env.NODE_ENV === 'production' ||
+    String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' ||
+    Boolean(req?.secure);
+  const secureFlag = isHttps ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureFlag}`
   );
 }
 
-function clearSessionCookie(res) {
+function clearSessionCookie(res, req = null) {
+  const isHttps =
+    process.env.NODE_ENV === 'production' ||
+    String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' ||
+    Boolean(req?.secure);
+  const secureFlag = isHttps ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`
   );
 }
 
@@ -107,7 +123,7 @@ async function getSessionUser(db, req) {
   const row = await db.get(
     `SELECT u.id, u.name, u.email, u.role, u.phone, u.whatsapp, u.shop_name,
             u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.approval_status,
-            u.firebase_uid, u.avatar_url, u.bio, u.area_id,
+            u.firebase_uid, u.avatar_url, u.cover_url, u.bio, u.area_id,
             u.google_map_url, u.lat, u.lng,
             u.max_vehicles_override, u.max_houses_override, u.status, u.created_at,
             s.expires_at,
@@ -141,6 +157,14 @@ async function deleteSession(db, req) {
   }
 }
 
+async function pruneExpiredSessions(db) {
+  try {
+    await db.run('DELETE FROM sessions WHERE expires_at < ?', new Date().toISOString());
+  } catch {
+    // ignore transient cleanup errors
+  }
+}
+
 module.exports = {
   SESSION_COOKIE,
   hashPassword,
@@ -149,6 +173,8 @@ module.exports = {
   createSession,
   getSessionUser,
   deleteSession,
+  pruneExpiredSessions,
+  parseCookies,
   setSessionCookie,
   clearSessionCookie,
 };

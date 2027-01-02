@@ -132,6 +132,7 @@ async function initSchema(db) {
       approval_status TEXT NOT NULL DEFAULT 'approved',
       firebase_uid TEXT DEFAULT '',
       avatar_url TEXT DEFAULT '',
+      cover_url TEXT DEFAULT '',
       bio TEXT DEFAULT '',
       area_id INTEGER REFERENCES areas(id) ON DELETE SET NULL,
       google_map_url TEXT DEFAULT '',
@@ -230,6 +231,7 @@ async function initSchema(db) {
   await ensureCol('users', 'account_type', "TEXT NOT NULL DEFAULT 'both'");
   await ensureCol('users', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'");
   await ensureCol('users', 'firebase_uid', "TEXT DEFAULT ''");
+  await ensureCol('users', 'cover_url', "TEXT DEFAULT ''");
   await ensureCol('listings', 'google_map_url', "TEXT DEFAULT ''");
   await db.run(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid != ''"

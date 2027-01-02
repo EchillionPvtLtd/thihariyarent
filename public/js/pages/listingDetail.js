@@ -16,9 +16,11 @@ export async function renderListingDetail(root, listingId) {
   root.innerHTML = `<div class="container section">${spinnerHtml('Loading listing...')}</div>`;
 
   let listing;
+  let nav = { prevId: null, nextId: null, index: 0, total: 0 };
   try {
     const res = await apiRequest(`/api/listings/${listingId}`);
     listing = res.listing;
+    nav = res.nav || nav;
   } catch (err) {
     root.innerHTML = `
       <div class="container section">
@@ -89,12 +91,27 @@ export async function renderListingDetail(root, listingId) {
   root.innerHTML = `
     <section class="ld-page">
       <div class="container">
-        <nav class="breadcrumb ld-crumb">
-          <a href="/" data-link>Home</a>
-          <span>/</span>
-          <a href="/listings?category=${listing.category}" data-link>${isVeh ? 'Vehicles' : 'Properties'}</a>
-          ${listing.area_name ? `<span>/</span><a href="/listings?category=${listing.category}&area_id=${listing.area_id}" data-link>${escapeHtml(listing.area_name)}</a>` : ''}
-        </nav>
+        <div class="ld-top-bar">
+          <nav class="breadcrumb ld-crumb">
+            <a href="/" data-link>Home</a>
+            <span>/</span>
+            <a href="/listings?category=${listing.category}" data-link>${isVeh ? 'Vehicles' : 'Properties'}</a>
+            ${listing.area_name ? `<span>/</span><a href="/listings?category=${listing.category}&area_id=${listing.area_id}" data-link>${escapeHtml(listing.area_name)}</a>` : ''}
+          </nav>
+          ${
+            nav.prevId || nav.nextId
+              ? `<div class="ld-nav-arrows" aria-label="Switch listings">
+                  <a href="/listings/${nav.prevId}" data-link class="ld-nav-btn" aria-label="Previous listing" title="Previous listing">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="square" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+                  </a>
+                  ${nav.total > 0 ? `<span class="ld-nav-pos">${nav.index} / ${nav.total}</span>` : ''}
+                  <a href="/listings/${nav.nextId}" data-link class="ld-nav-btn" aria-label="Next listing" title="Next listing">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="square" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+                  </a>
+                </div>`
+              : ''
+          }
+        </div>
 
         <div class="ld-top">
           <div class="ld-gallery-row ${sideThumbs.length > 1 ? 'has-thumbs' : ''}">

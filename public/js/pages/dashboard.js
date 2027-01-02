@@ -1,6 +1,7 @@
-import { apiRequest, escapeHtml, formatPrice, formatUnit, initials, extractCoordsFromMapUrl, confirmAction, toast, spinnerHtml, icon } from '../api.js';
+import { apiRequest, escapeHtml, formatPrice, formatUnit, initials, extractCoordsFromMapUrl, confirmAction, setButtonBusy, showAlert, toast, spinnerHtml, icon, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { renderHeader } from '../components/header.js';
+import { firebaseSignOut } from '../firebaseClient.js';
 import { initPickerMap } from '../components/mapHelper.js';
 import { renderUserProfileView } from './userPage.js';
 
@@ -9,13 +10,15 @@ export async function renderDashboard(root, params) {
     navigate('/login');
     return;
   }
-  if (state.user.role === 'admin') {
+  const editIdParam = params.get('edit') ? Number(params.get('edit')) : null;
+  const isAdminEditor =
+    state.user.role === 'admin' && (Boolean(editIdParam) || params.get('tab') === 'new');
+  if (state.user.role === 'admin' && !isAdminEditor) {
     navigate('/admin');
     return;
   }
 
   let activeTab = params.get('tab') || 'public';
-  const editIdParam = params.get('edit') ? Number(params.get('edit')) : null;
   if (editIdParam) activeTab = 'new';
 
   let myListings = [];
@@ -38,6 +41,10 @@ export async function renderDashboard(root, params) {
     }
     if (editIdParam && !editingListing) {
       editingListing = myListings.find((l) => l.id === editIdParam) || null;
+      if (!editingListing && state.user.role === 'admin') {
+        const one = await apiRequest(`/api/listings/${editIdParam}?noview=1`);
+        editingListing = one.listing || null;
+      }
     }
   }
 
@@ -278,6 +285,7 @@ export async function renderDashboard(root, params) {
               <select id="lf-status" name="status" class="select">
                 <option value="active" ${l.status === 'active' || !l.status ? 'selected' : ''}>Available</option>
                 <option value="rented" ${l.status === 'rented' ? 'selected' : ''}>Rented</option>
+                ${state.user.role === 'admin' ? `<option value="pending" ${l.status === 'pending' ? 'selected' : ''}>Pending Review</option>` : ''}
                 <option value="hidden" ${l.status === 'hidden' ? 'selected' : ''}>Hidden (Draft)</option>
               </select>
             </div>
@@ -410,11 +418,49 @@ export async function renderDashboard(root, params) {
                 : ''
             }
             <input id="lf-images" type="file" accept="image/*" multiple class="input" style="padding:7px;background:#fff;" />
+            ${state.user.role === 'admin' ? '' : `<div class="field-hint">Max ${USER_MAX_PHOTO_MB} MB per photo (JPG, PNG, WebP, GIF).</div>`}
             <div class="image-upload-grid" id="new-imgs-preview"></div>
           </div>
 
           <button type="submit" class="btn btn-yellow btn-lg dash-submit-btn" id="lf-submit">${isEdit ? 'Save Changes' : 'Publish Listing'}</button>
         </form>
+      </div>
+    `;
+  }
+
+  function renderVerifyBox(u, compact = false) {
+    const starSeal = `<svg class="verify-star-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8.603 3.799A4.49 4.49 0 0 1 12 2.25c1.357 0 2.573.6 3.397 1.549a4.49 4.49 0 0 1 3.498 1.307 4.491 4.491 0 0 1 1.307 3.497A4.49 4.49 0 0 1 21.75 12a4.49 4.49 0 0 1-1.549 3.397 4.491 4.491 0 0 1-1.307 3.497 4.491 4.491 0 0 1-3.497 1.307A4.49 4.49 0 0 1 12 21.75a4.49 4.49 0 0 1-3.397-1.549 4.49 4.49 0 0 1-3.498-1.306 4.491 4.491 0 0 1-1.307-3.498A4.49 4.49 0 0 1 2.25 12c0-1.357.6-2.573 1.549-3.397a4.49 4.49 0 0 1 1.307-3.497 4.49 4.49 0 0 1 3.497-1.307Zm7.007 6.387a.75.75 0 1 0-1.22-.872l-3.236 4.53L9.53 12.22a.75.75 0 0 0-1.06 1.06l2.25 2.25a.75.75 0 0 0 1.14-.094l3.75-5.25Z" clip-rule="evenodd"/></svg>`;
+    if (u.is_verified) {
+      return `
+        <div class="verify-box is-verified">
+          <div class="verify-box-lead">${starSeal}</div>
+          <div class="verify-box-text">
+            <strong>Verified Rental</strong>
+            <span>Your account displays the red verified badge across Home and your listings.</span>
+          </div>
+        </div>
+      `;
+    }
+    if (u.verification_pending) {
+      return `
+        <div class="verify-box is-pending">
+          <div class="verify-box-lead">${starSeal}</div>
+          <div class="verify-box-text">
+            <strong>Verification Pending</strong>
+            <span>Your request is waiting for admin review.</span>
+          </div>
+          <button type="button" id="btn-cancel-verify" class="btn btn-outline btn-sm">Cancel Request</button>
+        </div>
+      `;
+    }
+    return `
+      <div class="verify-box">
+        <div class="verify-box-lead">${starSeal}</div>
+        <div class="verify-box-text">
+          <strong>Rental Verification</strong>
+          <span>${compact ? 'Send a request to admin to earn the red verified badge.' : 'Send a request to admin to verify your rental account and earn the red verified badge.'}</span>
+        </div>
+        <button type="button" id="btn-request-verify" class="btn btn-dark btn-sm">Get Verified</button>
       </div>
     `;
   }
@@ -437,30 +483,7 @@ export async function renderDashboard(root, params) {
           }</span>
         </div>
         <div id="verify-alert"></div>
-        ${
-          u.is_verified
-            ? `<div class="verify-box is-verified">
-                 <div class="verify-box-text">
-                   <strong>${icon.verifiedTick} Verified Rental</strong>
-                   <span>Your account displays the red verified badge across Home and your listings.</span>
-                 </div>
-               </div>`
-            : u.verification_pending
-            ? `<div class="verify-box is-pending">
-                 <div class="verify-box-text">
-                   <strong>Verification Pending</strong>
-                   <span>Your request is waiting for admin review.</span>
-                 </div>
-                 <button type="button" id="btn-cancel-verify" class="btn btn-outline btn-sm">Cancel Request</button>
-               </div>`
-            : `<div class="verify-box">
-                 <div class="verify-box-text">
-                   <strong>Rental Verification</strong>
-                   <span>Send a request to admin to verify your rental account and earn the red verified badge.</span>
-                 </div>
-                 <button type="button" id="btn-request-verify" class="btn btn-dark btn-sm">Get Verified</button>
-               </div>`
-        }
+        ${renderVerifyBox(u, false)}
         <div id="profile-alert"></div>
         <form id="profile-form">
           <div class="field">
@@ -473,6 +496,7 @@ export async function renderDashboard(root, params) {
               }
               <input id="p-avatar" name="avatar" type="file" accept="image/*" class="input" style="padding:6px;max-width:300px;" />
             </div>
+            ${state.user.role === 'admin' ? '' : `<div class="field-hint">Max ${USER_MAX_PHOTO_MB} MB (JPG, PNG, WebP, GIF).</div>`}
           </div>
 
           <div class="form-grid-2">
@@ -548,15 +572,165 @@ export async function renderDashboard(root, params) {
     `;
   }
 
-  function ownerTabsListHtml() {
+  function renderAboutTab() {
+    const u = state.user;
+    const areaObj = (state.locations.areas || []).find((a) => a.id === Number(u.area_id));
+    const acctLabel =
+      u.role === 'admin'
+        ? 'Admin (All)'
+        : u.account_type === 'house'
+        ? 'Property Account'
+        : u.account_type === 'vehicle'
+        ? 'Vehicle Account'
+        : 'Vehicles & Properties';
+    const gmapUrl =
+      u.google_map_url ||
+      (u.lat && u.lng ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${u.lat},${u.lng}`)}` : '');
+
     return `
-      <nav class="dash-logo-tabs" aria-label="Account tabs">
-        <button type="button" data-dtab="listings">My Listings</button>
-        <button type="button" data-dtab="new">${editingListing ? 'Edit Listing' : 'Add Listing'}</button>
-        <button type="button" data-dtab="profile">Edit Profile</button>
-        ${state.user.role === 'admin' ? `<a href="/admin" data-link class="dash-lt-admin">Admin Panel</a>` : ''}
-      </nav>
+      <div class="fb-about-grid">
+        <div class="fb-card">
+          <div class="fb-card-head">
+            <h2>About</h2>
+            <button type="button" class="btn btn-sm fb-btn-sec" id="fb-about-edit-btn">Edit Details</button>
+          </div>
+          <div class="fb-about-list">
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">Display Name</span>
+              <strong>${escapeHtml(u.name)}</strong>
+            </div>
+            ${u.shop_name ? `<div class="fb-about-row"><span class="fb-about-lbl">Rental / Business</span><strong>${escapeHtml(u.shop_name)}</strong></div>` : ''}
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">Account Type</span>
+              <strong>${escapeHtml(acctLabel)}</strong>
+            </div>
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">Area</span>
+              <strong>${escapeHtml(areaObj?.name || u.area_name || 'Not set')}</strong>
+            </div>
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">Phone</span>
+              <strong>${escapeHtml(u.phone || 'Not set')}</strong>
+            </div>
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">WhatsApp</span>
+              <strong>${escapeHtml(u.whatsapp || 'Not set')}</strong>
+            </div>
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">Latitude</span>
+              <strong>${u.lat !== null && u.lat !== undefined && u.lat !== '' ? escapeHtml(u.lat) : 'Not set'}</strong>
+            </div>
+            <div class="fb-about-row">
+              <span class="fb-about-lbl">Longitude</span>
+              <strong>${u.lng !== null && u.lng !== undefined && u.lng !== '' ? escapeHtml(u.lng) : 'Not set'}</strong>
+            </div>
+            ${
+              gmapUrl
+                ? `<div class="fb-about-row"><span class="fb-about-lbl">Map Pin</span><a href="${escapeHtml(gmapUrl)}" target="_blank" rel="noopener" class="fb-about-link">Open in Google Maps</a></div>`
+                : ''
+            }
+            ${u.bio ? `<div class="fb-about-row is-stack"><span class="fb-about-lbl">Bio</span><p>${escapeHtml(u.bio)}</p></div>` : ''}
+          </div>
+        </div>
+
+        <div class="fb-card">
+          <div class="fb-card-head">
+            <h2>Verification &amp; Limits</h2>
+          </div>
+          <div id="verify-alert"></div>
+          ${renderVerifyBox(u, true)}
+          ${quotaBlock()}
+        </div>
+      </div>
     `;
+  }
+
+  function bindVerifyButtons() {
+    document.getElementById('btn-request-verify')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      const vAlert = document.getElementById('verify-alert');
+      const done = setButtonBusy(btn, 'Sending...');
+      if (vAlert) showAlert(vAlert, '');
+      try {
+        const res = await apiRequest('/api/account/request-verification', { method: 'POST' });
+        publicData = null;
+        await refreshBootstrap();
+        draw();
+        const msg = res.message || 'Verification request sent to admin.';
+        const freshAlert = document.getElementById('verify-alert');
+        if (freshAlert) showAlert(freshAlert, msg, 'success');
+        toast(msg);
+      } catch (err) {
+        if (vAlert) showAlert(vAlert, err.message);
+        toast(err.message, 'error');
+        done();
+      }
+    });
+
+    document.getElementById('btn-cancel-verify')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      const vAlert = document.getElementById('verify-alert');
+      const done = setButtonBusy(btn, 'Cancelling...');
+      if (vAlert) showAlert(vAlert, '');
+      try {
+        const res = await apiRequest('/api/account/request-verification', { method: 'DELETE' });
+        publicData = null;
+        await refreshBootstrap();
+        draw();
+        const msg = res.message || 'Verification request cancelled.';
+        const freshAlert = document.getElementById('verify-alert');
+        if (freshAlert) showAlert(freshAlert, msg, 'success');
+        toast(msg);
+      } catch (err) {
+        if (vAlert) showAlert(vAlert, err.message);
+        toast(err.message, 'error');
+        done();
+      }
+    });
+  }
+
+  async function doAccountLogout() {
+    const ok = await confirmAction({
+      title: 'Sign Out',
+      message: 'Are you sure you want to sign out of your account?',
+      confirmText: 'Sign Out',
+      cancelText: 'Cancel',
+      danger: true,
+    });
+    if (!ok) return;
+    const done = setButtonBusy(document.getElementById('fb-signout-btn'), '');
+    try {
+      await firebaseSignOut().catch(() => {});
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+      state.pendingFirebaseReg = null;
+      document.body.classList.remove('is-account-page');
+      await refreshBootstrap();
+      renderHeader();
+      toast('Signed out.');
+      navigate('/');
+    } catch (err) {
+      toast(err.message, 'error');
+      done();
+    }
+  }
+
+  async function handleQuickPhotoUpload(field, file) {
+    if (field !== 'avatar') return;
+    try {
+      const fd = new FormData();
+      fd.set('name', state.user.name || '');
+      fd.set('avatar', file);
+      await apiRequest('/api/profile', { method: 'PUT', body: fd });
+      publicData = null;
+      await refreshBootstrap();
+      renderHeader();
+      toast('Profile photo updated.');
+      draw();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   }
 
   function bindDashTabs(scope) {
@@ -570,74 +744,88 @@ export async function renderDashboard(root, params) {
   }
 
   function draw() {
-    const isPublic = activeTab === 'public';
-    const content = isPublic
-      ? `<div id="dash-public-root"></div>`
-      : activeTab === 'new'
-      ? renderListingFormTab()
-      : activeTab === 'profile'
-      ? renderProfileTab()
-      : renderListingsTab();
+    const isProfileView = activeTab === 'public' || activeTab === 'listings' || activeTab === 'about';
+    if (isProfileView) {
+      const ownerSection = activeTab === 'listings' ? 'manage' : activeTab === 'about' ? 'about' : 'listings';
+      const ownerBodyHtml =
+        ownerSection === 'manage'
+          ? `${quotaBlock()}<div class="fb-manage-wrap">${renderListingsTab()}</div>`
+          : ownerSection === 'about'
+          ? renderAboutTab()
+          : '';
 
-    const subNavHtml = isPublic
-      ? ''
-      : `
-        <nav class="dash-subnav" aria-label="Account tabs">
-          <button type="button" data-dtab="public">
-            <span class="dash-lbl-full">Public Page</span>
-            <span class="dash-lbl-short">Public</span>
-          </button>
-          <button type="button" data-dtab="listings" class="${activeTab === 'listings' ? 'active' : ''}">
-            <span class="dash-lbl-full">My Listings</span>
-            <span class="dash-lbl-short">Listings</span>
-          </button>
-          <button type="button" data-dtab="new" class="${activeTab === 'new' ? 'active' : ''}">
-            <span class="dash-lbl-full">${editingListing ? 'Edit Listing' : 'Add Listing'}</span>
-            <span class="dash-lbl-short">${editingListing ? 'Edit' : 'Add'}</span>
-          </button>
-          <button type="button" data-dtab="profile" class="${activeTab === 'profile' ? 'active' : ''}">
-            <span class="dash-lbl-full">Edit Profile</span>
-            <span class="dash-lbl-short">Profile</span>
-          </button>
-          ${state.user.role === 'admin' ? `<a href="/admin" data-link class="dash-admin-link">Admin Panel</a>` : ''}
-        </nav>
-      `;
-
-    root.innerHTML = `
-      <div class="page-banner dash-banner">
-        <div class="container">
-          <h1>My Dashboard</h1>
-          <p>Signed in as ${escapeHtml(state.user.name)}${state.user.shop_name ? ` | ${escapeHtml(state.user.shop_name)}` : ''}</p>
-        </div>
-      </div>
-
-      <section class="section dash-section">
-        <div class="container">
-          ${subNavHtml}
-          ${isPublic ? '' : quotaBlock()}
-          <div class="dash-main">${content}</div>
-        </div>
-      </section>
-    `;
-
-    bindDashTabs(root);
-
-    if (isPublic) {
+      root.innerHTML = `<div id="dash-public-root" class="fb-account-root"></div>`;
       const mountEl = document.getElementById('dash-public-root');
       renderUserProfileView(mountEl, state.user.id, {
         embedded: true,
+        ownerMode: true,
+        ownerSection,
+        ownerBodyHtml,
         cachedData: publicData,
-        afterAvatarHtml: ownerTabsListHtml(),
         onLoaded: (d) => {
           publicData = d;
         },
-        onMounted: (scope) => {
-          bindDashTabs(scope);
+        onOwnerSectionChange: (sec) => {
+          activeTab = sec === 'manage' ? 'listings' : sec === 'about' ? 'about' : 'public';
+          draw();
+        },
+        onOwnerAddListing: () => {
+          editingListing = null;
+          activeTab = 'new';
+          draw();
+        },
+        onOwnerEditProfile: () => {
+          activeTab = 'profile';
+          draw();
+        },
+        onOwnerSignOut: doAccountLogout,
+        onOwnerUpload: handleQuickPhotoUpload,
+        onMounted: () => {
+          if (ownerSection === 'manage') bindListingsTab();
+          if (ownerSection === 'about') {
+            bindVerifyButtons();
+            document.getElementById('fb-about-edit-btn')?.addEventListener('click', () => {
+              activeTab = 'profile';
+              draw();
+            });
+          }
         },
       });
+      return;
     }
-    if (activeTab === 'listings') bindListingsTab();
-    if (activeTab === 'new') bindListingFormTab();
+
+    const isForm = activeTab === 'new';
+    const subTitle = isForm ? (editingListing ? 'Edit Listing' : 'Add Listing') : 'Edit Profile';
+    const content = isForm ? renderListingFormTab() : renderProfileTab();
+
+    root.innerHTML = `
+      <div class="fb-subpage">
+        <div class="fb-subpage-bar">
+          <div class="fb-container fb-subpage-inner">
+            <button type="button" class="fb-sub-back" id="fb-sub-back-btn" aria-label="Back to profile">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square" aria-hidden="true"><path d="M19 12H5"/><path d="M11 18l-6-6 6-6"/></svg>
+            </button>
+            <h1>${subTitle}</h1>
+          </div>
+        </div>
+        <div class="fb-container fb-subpage-body">
+          ${isForm ? quotaBlock() : ''}
+          <div class="dash-main">${content}</div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('fb-sub-back-btn')?.addEventListener('click', () => {
+      if (isAdminEditor) {
+        navigate('/admin?tab=listings');
+        return;
+      }
+      editingListing = null;
+      activeTab = 'public';
+      draw();
+    });
+    bindDashTabs(root);
+    if (isForm) bindListingFormTab();
     if (activeTab === 'profile') bindProfileTab();
   }
 
@@ -656,14 +844,16 @@ export async function renderDashboard(root, params) {
     });
     root.querySelectorAll('[data-del-id]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
         const id = Number(btn.dataset.delId);
         const ok = await confirmAction({
           title: 'Delete Listing',
-          message: 'Permanently delete this listing and all of its photos?',
+          message: 'Permanently delete this listing and its photos?',
           confirmText: 'Delete',
           danger: true,
         });
         if (!ok) return;
+        const done = setButtonBusy(btn, 'Deleting...');
         try {
           await apiRequest(`/api/listings/${id}`, { method: 'DELETE' });
           toast('Listing deleted.');
@@ -672,6 +862,7 @@ export async function renderDashboard(root, params) {
           draw();
         } catch (err) {
           toast(err.message, 'error');
+          done();
         }
       });
     });
@@ -688,6 +879,10 @@ export async function renderDashboard(root, params) {
     let newFiles = [];
 
     document.getElementById('cancel-edit-btn')?.addEventListener('click', () => {
+      if (isAdminEditor) {
+        navigate('/admin?tab=listings');
+        return;
+      }
       editingListing = null;
       activeTab = 'listings';
       draw();
@@ -1006,7 +1201,14 @@ export async function renderDashboard(root, params) {
     imgInput.addEventListener('change', () => {
       const existingKept = isEdit ? (l.images || []).filter((i) => !removeIds.has(i.id)).length : 0;
       const remaining = Math.max(0, limits.maxImages - existingKept);
-      const selected = Array.from(imgInput.files || []);
+      let selected = Array.from(imgInput.files || []);
+      if (state.user.role !== 'admin') {
+        const oversized = selected.filter((f) => f.size > USER_MAX_PHOTO_BYTES);
+        if (oversized.length) {
+          toast(`Skipped ${oversized.length} photo(s) larger than ${USER_MAX_PHOTO_MB} MB.`, 'error');
+          selected = selected.filter((f) => f.size <= USER_MAX_PHOTO_BYTES);
+        }
+      }
       if (selected.length > remaining) {
         toast(`Maximum ${limits.maxImages} image(s) allowed per listing. Taking the first ${remaining}.`, 'error');
       }
@@ -1020,8 +1222,9 @@ export async function renderDashboard(root, params) {
       e.preventDefault();
       const alertEl = document.getElementById('listing-form-alert');
       const submitBtn = document.getElementById('lf-submit');
+      if (submitBtn?.disabled) return;
       alertEl.innerHTML = '';
-      submitBtn.disabled = true;
+      const done = setButtonBusy(submitBtn, isEdit ? 'Saving...' : 'Publishing...');
 
       try {
         const rawFd = new FormData(form);
@@ -1067,62 +1270,22 @@ export async function renderDashboard(root, params) {
         editingListing = null;
         publicData = null;
         await refreshBootstrap();
+        if (isAdminEditor) {
+          navigate('/admin?tab=listings');
+          return;
+        }
         await loadMyData();
         activeTab = 'listings';
         draw();
       } catch (err) {
-        alertEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
-        submitBtn.disabled = false;
+        showAlert(alertEl, err.message);
+        done();
       }
     });
   }
 
   function bindProfileTab() {
-    document.getElementById('btn-request-verify')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      const vAlert = document.getElementById('verify-alert');
-      btn.disabled = true;
-      btn.textContent = 'Sending...';
-      if (vAlert) vAlert.innerHTML = '';
-      try {
-        const res = await apiRequest('/api/account/request-verification', { method: 'POST' });
-        publicData = null;
-        await refreshBootstrap();
-        draw();
-        const msg = res.message || 'Verification request sent to admin.';
-        const freshAlert = document.getElementById('verify-alert');
-        if (freshAlert) freshAlert.innerHTML = `<div class="alert alert-success">${escapeHtml(msg)}</div>`;
-        toast(msg);
-      } catch (err) {
-        if (vAlert) vAlert.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
-        toast(err.message, 'error');
-        btn.disabled = false;
-        btn.textContent = 'Get Verified';
-      }
-    });
-
-    document.getElementById('btn-cancel-verify')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      const vAlert = document.getElementById('verify-alert');
-      btn.disabled = true;
-      btn.textContent = 'Cancelling...';
-      if (vAlert) vAlert.innerHTML = '';
-      try {
-        const res = await apiRequest('/api/account/request-verification', { method: 'DELETE' });
-        publicData = null;
-        await refreshBootstrap();
-        draw();
-        const msg = res.message || 'Verification request cancelled.';
-        const freshAlert = document.getElementById('verify-alert');
-        if (freshAlert) freshAlert.innerHTML = `<div class="alert alert-success">${escapeHtml(msg)}</div>`;
-        toast(msg);
-      } catch (err) {
-        if (vAlert) vAlert.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
-        toast(err.message, 'error');
-        btn.disabled = false;
-        btn.textContent = 'Cancel Request';
-      }
-    });
+    bindVerifyButtons();
 
     document.getElementById('p-gmap')?.addEventListener('input', (e) => {
       const coords = extractCoordsFromMapUrl(e.target.value);
@@ -1134,8 +1297,14 @@ export async function renderDashboard(root, params) {
 
     document.getElementById('p-avatar')?.addEventListener('change', (e) => {
       const f = e.target.files?.[0];
+      if (!f) return;
+      if (state.user.role !== 'admin' && f.size > USER_MAX_PHOTO_BYTES) {
+        toast(`Profile photo must be ${USER_MAX_PHOTO_MB} MB or smaller.`, 'error');
+        e.target.value = '';
+        return;
+      }
       const prev = document.getElementById('prof-avatar-preview');
-      if (f && prev) {
+      if (prev) {
         prev.outerHTML = `<img id="prof-avatar-preview" class="avatar-preview-img" src="${URL.createObjectURL(f)}" alt="" />`;
       }
     });
@@ -1144,17 +1313,22 @@ export async function renderDashboard(root, params) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const alertEl = document.getElementById('profile-alert');
+      const saveBtn = form.querySelector('button[type="submit"]');
+      if (saveBtn?.disabled) return;
       alertEl.innerHTML = '';
+      const done = setButtonBusy(saveBtn, 'Saving...');
       try {
         const fd = new FormData(form);
         await apiRequest('/api/profile', { method: 'PUT', body: fd });
         publicData = null;
         await refreshBootstrap();
         renderHeader();
-        alertEl.innerHTML = `<div class="alert alert-success">Profile saved.</div>`;
+        showAlert(alertEl, 'Profile saved.', 'success');
         toast('Profile updated.');
       } catch (err) {
-        alertEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+        showAlert(alertEl, err.message);
+      } finally {
+        done();
       }
     });
   }

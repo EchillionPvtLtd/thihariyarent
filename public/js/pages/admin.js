@@ -7,6 +7,8 @@ import {
   openModal,
   closeModal,
   confirmAction,
+  setButtonBusy,
+  showAlert,
   toast,
   spinnerHtml,
   icon,
@@ -57,14 +59,17 @@ export async function renderAdmin(root, params) {
 
   let messages = [];
   let msgFilter = 'all';
+  let tabRenderSeq = 0;
 
   async function runAction(btn, fn) {
-    if (btn) btn.disabled = true;
+    if (btn?.disabled) return;
+    const done = setButtonBusy(btn, '');
     try {
       await fn();
     } catch (err) {
       toast(err.message || 'Action failed.', 'error');
-      if (btn) btn.disabled = false;
+    } finally {
+      if (btn && btn.isConnected) done();
     }
   }
 
@@ -153,8 +158,9 @@ export async function renderAdmin(root, params) {
   // =========================================================
   // TAB: OVERVIEW
   // =========================================================
-  async function renderOverviewTab(container) {
+  async function renderOverviewTab(container, isStale = () => false) {
     const ov = await apiRequest('/api/admin/overview');
+    if (isStale()) return;
     overviewCounts = ov.counts || overviewCounts;
     updateNavBadges();
     const c = ov.counts;
@@ -605,8 +611,9 @@ export async function renderAdmin(root, params) {
   // =========================================================
   // TAB: SETTINGS
   // =========================================================
-  async function renderSettingsTab(container) {
+  async function renderSettingsTab(container, isStale = () => false) {
     const res = await apiRequest('/api/admin/settings');
+    if (isStale()) return;
     const s = res.settings || {};
 
     container.innerHTML = `
@@ -752,6 +759,38 @@ export async function renderAdmin(root, params) {
           </div>
         </form>
       </div>
+
+      <div class="adm-card" style="margin-top:20px;">
+        <div class="adm-card-head">
+          <div>
+            <h2>Admin Security &amp; Password</h2>
+            <p class="adm-card-sub">Change your administrator login password. Other signed-in sessions will be logged out automatically.</p>
+          </div>
+        </div>
+        <div id="admin-password-alert"></div>
+        <form id="admin-password-form" class="adm-settings-form" autocomplete="off">
+          <div class="adm-settings-group">
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="adm-cur-pw">Current Password</label>
+                <input id="adm-cur-pw" name="current_password" type="password" class="input" required autocomplete="current-password" />
+              </div>
+              <div class="field">
+                <label for="adm-new-pw">New Password</label>
+                <input id="adm-new-pw" name="new_password" type="password" minlength="8" class="input" required autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="adm-conf-pw">Confirm New Password</label>
+                <input id="adm-conf-pw" name="confirm_password" type="password" minlength="8" class="input" required autocomplete="new-password" />
+              </div>
+            </div>
+            <div class="field-hint">Use at least 8 characters. Keep your password private and do not share admin access.</div>
+          </div>
+          <div class="adm-settings-footer">
+            <button type="submit" class="btn btn-dark" id="adm-save-pw-btn">Update Password</button>
+          </div>
+        </form>
+      </div>
     `;
 
     document.getElementById('admin-settings-form').addEventListener('submit', async (e) => {
@@ -764,8 +803,9 @@ export async function renderAdmin(root, params) {
       if (!ok) return;
       const alertEl = document.getElementById('admin-settings-alert');
       const saveBtn = document.getElementById('adm-save-settings-btn');
+      if (saveBtn?.disabled) return;
       alertEl.innerHTML = '';
-      saveBtn.disabled = true;
+      const done = setButtonBusy(saveBtn, 'Saving...');
       try {
         const fd = new FormData(e.target);
         await apiRequest('/api/admin/settings', {
@@ -775,12 +815,12 @@ export async function renderAdmin(root, params) {
         await refreshBootstrap();
         renderHeader();
         renderFooter();
-        alertEl.innerHTML = `<div class="alert alert-success">Settings saved and applied across the site.</div>`;
+        showAlert(alertEl, 'Settings saved and applied across the site.', 'success');
         toast('Site settings saved.');
       } catch (err) {
-        alertEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+        showAlert(alertEl, err.message);
       } finally {
-        saveBtn.disabled = false;
+        done();
       }
     });
 
@@ -822,7 +862,7 @@ export async function renderAdmin(root, params) {
           fileEl.value = '';
           resetBtn.hidden = false;
           statusEl.textContent = 'Using custom uploaded image';
-          alertBox.innerHTML = `<div class="alert alert-success">${escapeHtml(label)} updated.</div>`;
+          showAlert(alertBox, `${label} updated.`, 'success');
           toast(`${label} updated.`);
           uploadBtn.disabled = false;
         });
@@ -844,7 +884,7 @@ export async function renderAdmin(root, params) {
           fileEl.value = '';
           resetBtn.hidden = true;
           statusEl.textContent = 'Using default built-in image';
-          alertBox.innerHTML = `<div class="alert alert-success">${escapeHtml(label)} reset to default.</div>`;
+          showAlert(alertBox, `${label} reset to default.`, 'success');
           toast(`${label} reset to default.`);
           resetBtn.disabled = false;
         });
@@ -863,6 +903,47 @@ export async function renderAdmin(root, params) {
       endpoint: '/api/admin/settings/hero-mobile-image',
       defaultSrc: '/images/hero-mobile-banner.jpg?v=14',
       label: 'Mobile Hero Image',
+    });
+
+    document.getElementById('admin-password-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const alertEl = document.getElementById('admin-password-alert');
+      const saveBtn = document.getElementById('adm-save-pw-btn');
+      const fd = new FormData(form);
+      const current_password = String(fd.get('current_password') || '');
+      const new_password = String(fd.get('new_password') || '');
+      const confirm_password = String(fd.get('confirm_password') || '');
+      alertEl.innerHTML = '';
+
+      if (new_password.length < 8) {
+        showAlert(alertEl, 'New password must be at least 8 characters.');
+        return;
+      }
+      if (new_password !== confirm_password) {
+        showAlert(alertEl, 'New password and confirmation do not match.');
+        return;
+      }
+      const ok = await confirmAction({
+        title: 'Change Admin Password',
+        message: 'Update your admin password and sign out all other active sessions?',
+        confirmText: 'Update Password',
+      });
+      if (!ok) return;
+
+      await runAction(saveBtn, async () => {
+        try {
+          await apiRequest('/api/admin/password', {
+            method: 'PUT',
+            body: { current_password, new_password },
+          });
+          form.reset();
+          showAlert(alertEl, 'Admin password updated securely.', 'success');
+          toast('Password updated.');
+        } catch (err) {
+          showAlert(alertEl, err.message);
+        }
+      });
     });
   }
 
@@ -1033,6 +1114,7 @@ export async function renderAdmin(root, params) {
           sel.value = prev;
           return;
         }
+        sel.disabled = true;
         try {
           await apiRequest(`/api/admin/listings/${sel.dataset.statusId}`, {
             method: 'PATCH',
@@ -1042,9 +1124,11 @@ export async function renderAdmin(root, params) {
           if (item) item.status = next;
           prev = next;
           toast('Status updated.');
+          await syncOverviewCounts();
           renderListingsView(container);
         } catch (err) {
           sel.value = prev;
+          sel.disabled = false;
           toast(err.message, 'error');
         }
       });
@@ -1112,9 +1196,10 @@ export async function renderAdmin(root, params) {
     if (stOpt) stOpt.textContent = `Featured (${featCount})`;
   }
 
-  async function renderListingsTab(container, reuseData = false) {
+  async function renderListingsTab(container, reuseData = false, isStale = () => false) {
     if (!reuseData) {
       const res = await apiRequest('/api/admin/listings');
+      if (isStale()) return;
       listings = res.listings || [];
     }
 
@@ -1389,6 +1474,7 @@ export async function renderAdmin(root, params) {
           return;
         }
         try {
+          sel.disabled = true;
           await apiRequest(`/api/admin/users/${sel.dataset.accountType}`, {
             method: 'PATCH',
             body: { account_type: next },
@@ -1400,6 +1486,8 @@ export async function renderAdmin(root, params) {
         } catch (err) {
           sel.value = prev;
           toast(err.message, 'error');
+        } finally {
+          sel.disabled = false;
         }
       });
     });
@@ -1468,7 +1556,7 @@ export async function renderAdmin(root, params) {
         await runAction(btn, async () => {
           await apiRequest(`/api/admin/users/${btn.dataset.toggleFshop}`, {
             method: 'PATCH',
-            body: { is_featured_shop: next, is_shop: true },
+            body: next ? { is_featured_shop: true, is_shop: true } : { is_featured_shop: false },
           });
           toast('Updated Featured Rental status.');
           await reloadUsers();
@@ -1567,8 +1655,9 @@ export async function renderAdmin(root, params) {
     });
   }
 
-  async function renderUsersTab(container) {
+  async function renderUsersTab(container, isStale = () => false) {
     const res = await apiRequest('/api/admin/users');
+    if (isStale()) return;
     users = res.users || [];
 
     const cnt = {
@@ -1640,8 +1729,9 @@ export async function renderAdmin(root, params) {
   // =========================================================
   // TAB: LOCATIONS
   // =========================================================
-  async function renderLocationsTab(container) {
+  async function renderLocationsTab(container, isStale = () => false) {
     const loc = await apiRequest('/api/locations');
+    if (isStale()) return;
     state.locations = loc;
     const { provinces, districts, areas } = loc;
 
@@ -1772,14 +1862,19 @@ export async function renderAdmin(root, params) {
 
     document.getElementById('add-province-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const name = new FormData(e.target).get('name');
+      const name = String(new FormData(e.target).get('name') || '').trim();
+      if (!name) {
+        toast('Province name is required.', 'error');
+        return;
+      }
       const ok = await confirmAction({
         title: 'Add Province',
         message: `Add new province "${name}"?`,
         confirmText: 'Add Province',
       });
       if (!ok) return;
-      await runAction(e.submitter, async () => {
+      const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
+      await runAction(submitBtn, async () => {
         await apiRequest('/api/admin/provinces', { method: 'POST', body: { name } });
         toast('Province added.');
         await syncLoc();
@@ -1789,7 +1884,11 @@ export async function renderAdmin(root, params) {
     container.querySelectorAll('[data-save-prov]').forEach((b) =>
       b.addEventListener('click', async () => {
         const id = b.dataset.saveProv;
-        const name = container.querySelector(`[data-prov-name="${id}"]`).value;
+        const name = String(container.querySelector(`[data-prov-name="${id}"]`).value || '').trim();
+        if (!name) {
+          toast('Province name cannot be empty.', 'error');
+          return;
+        }
         const ok = await confirmAction({
           title: 'Rename Province',
           message: `Rename this province to "${name}"?`,
@@ -1824,14 +1923,19 @@ export async function renderAdmin(root, params) {
     document.getElementById('add-district-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const name = fd.get('name');
+      const name = String(fd.get('name') || '').trim();
+      if (!name) {
+        toast('District name is required.', 'error');
+        return;
+      }
       const ok = await confirmAction({
         title: 'Add District',
         message: `Add new district "${name}"?`,
         confirmText: 'Add District',
       });
       if (!ok) return;
-      await runAction(e.submitter, async () => {
+      const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
+      await runAction(submitBtn, async () => {
         await apiRequest('/api/admin/districts', {
           method: 'POST',
           body: { province_id: fd.get('province_id'), name },
@@ -1844,7 +1948,11 @@ export async function renderAdmin(root, params) {
     container.querySelectorAll('[data-save-dist]').forEach((b) =>
       b.addEventListener('click', async () => {
         const id = b.dataset.saveDist;
-        const name = container.querySelector(`[data-dist-name="${id}"]`).value;
+        const name = String(container.querySelector(`[data-dist-name="${id}"]`).value || '').trim();
+        if (!name) {
+          toast('District name cannot be empty.', 'error');
+          return;
+        }
         const ok = await confirmAction({
           title: 'Update District',
           message: `Save changes to district "${name}"?`,
@@ -1885,16 +1993,32 @@ export async function renderAdmin(root, params) {
     document.getElementById('add-area-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const name = String(fd.get('name') || '').trim();
+      const latRaw = String(fd.get('lat') || '').trim();
+      const lngRaw = String(fd.get('lng') || '').trim();
+      if (!name) {
+        toast('Area name is required.', 'error');
+        return;
+      }
+      if (latRaw && (!Number.isFinite(Number(latRaw)) || Number(latRaw) < -90 || Number(latRaw) > 90)) {
+        toast('Latitude must be between -90 and 90.', 'error');
+        return;
+      }
+      if (lngRaw && (!Number.isFinite(Number(lngRaw)) || Number(lngRaw) < -180 || Number(lngRaw) > 180)) {
+        toast('Longitude must be between -180 and 180.', 'error');
+        return;
+      }
       const ok = await confirmAction({
         title: 'Add Area',
-        message: `Add new area "${fd.get('name')}"?`,
+        message: `Add new area "${name}"?`,
         confirmText: 'Add Area',
       });
       if (!ok) return;
-      await runAction(e.submitter, async () => {
+      const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
+      await runAction(submitBtn, async () => {
         await apiRequest('/api/admin/areas', {
           method: 'POST',
-          body: Object.fromEntries(fd.entries()),
+          body: { ...Object.fromEntries(fd.entries()), name },
         });
         toast('Area added.');
         await syncLoc();
@@ -1904,7 +2028,21 @@ export async function renderAdmin(root, params) {
     container.querySelectorAll('[data-save-area]').forEach((b) =>
       b.addEventListener('click', async () => {
         const id = b.dataset.saveArea;
-        const name = container.querySelector(`[data-area-name="${id}"]`).value;
+        const name = String(container.querySelector(`[data-area-name="${id}"]`).value || '').trim();
+        const latRaw = String(container.querySelector(`[data-area-lat="${id}"]`).value || '').trim();
+        const lngRaw = String(container.querySelector(`[data-area-lng="${id}"]`).value || '').trim();
+        if (!name) {
+          toast('Area name cannot be empty.', 'error');
+          return;
+        }
+        if (latRaw && (!Number.isFinite(Number(latRaw)) || Number(latRaw) < -90 || Number(latRaw) > 90)) {
+          toast('Latitude must be between -90 and 90.', 'error');
+          return;
+        }
+        if (lngRaw && (!Number.isFinite(Number(lngRaw)) || Number(lngRaw) < -180 || Number(lngRaw) > 180)) {
+          toast('Longitude must be between -180 and 180.', 'error');
+          return;
+        }
         const ok = await confirmAction({
           title: 'Update Area',
           message: `Save changes to area "${name}"?`,
@@ -1917,8 +2055,8 @@ export async function renderAdmin(root, params) {
             body: {
               district_id: container.querySelector(`[data-area-dist="${id}"]`).value,
               name,
-              lat: container.querySelector(`[data-area-lat="${id}"]`).value,
-              lng: container.querySelector(`[data-area-lng="${id}"]`).value,
+              lat: latRaw,
+              lng: lngRaw,
             },
           });
           toast('Area updated.');
@@ -1948,8 +2086,9 @@ export async function renderAdmin(root, params) {
   // =========================================================
   // TAB: AD BANNERS
   // =========================================================
-  async function renderBannersTab(container) {
+  async function renderBannersTab(container, isStale = () => false) {
     const res = await apiRequest('/api/admin/banners');
+    if (isStale()) return;
     banners = res.banners || [];
 
     const slotLabel = (slot) => {
@@ -2192,8 +2331,9 @@ export async function renderAdmin(root, params) {
     );
   }
 
-  async function renderMessagesTab(container) {
+  async function renderMessagesTab(container, isStale = () => false) {
     const res = await apiRequest('/api/admin/messages');
+    if (isStale()) return;
     messages = res.messages || [];
 
     const cnt = {
@@ -2310,8 +2450,41 @@ export async function renderAdmin(root, params) {
         <button type="button" class="btn btn-yellow" id="cm-save-btn">Save Coordinates</button>
       `,
       onMount: (backdrop) => {
+        const provSel = backdrop.querySelector('[name="province_id"]');
+        const distSel = backdrop.querySelector('[name="district_id"]');
+        const areaSel = backdrop.querySelector('#cm-area');
         const latInput = backdrop.querySelector('#cm-lat');
         const lngInput = backdrop.querySelector('#cm-lng');
+
+        const populateDistricts = (provId, keepDistId = null) => {
+          const list = districts.filter((d) => !provId || d.province_id === Number(provId));
+          const opts = list.length ? list : districts;
+          distSel.innerHTML = opts
+            .map((d) => `<option value="${d.id}" ${d.id === Number(keepDistId) ? 'selected' : ''}>${escapeHtml(d.name)}</option>`)
+            .join('');
+          if (!keepDistId || !opts.some((d) => d.id === Number(keepDistId))) {
+            distSel.value = opts[0] ? String(opts[0].id) : '';
+          }
+        };
+
+        const populateAreas = (distId, keepAreaId = null) => {
+          const list = areas.filter((a) => !distId || a.district_id === Number(distId));
+          const opts = list.length ? list : areas;
+          areaSel.innerHTML = opts
+            .map((a) => `<option value="${a.id}" data-dist="${a.district_id}" data-prov="${a.province_id}" data-lat="${a.lat || ''}" data-lng="${a.lng || ''}" ${a.id === Number(keepAreaId) ? 'selected' : ''}>${escapeHtml(a.name)}</option>`)
+            .join('');
+          if (!keepAreaId || !opts.some((a) => a.id === Number(keepAreaId))) {
+            areaSel.value = opts[0] ? String(opts[0].id) : '';
+          }
+        };
+
+        const initialArea = areas.find((a) => a.id === Number(listing.area_id));
+        const initDistId = initialArea?.district_id || listing.district_id || districts[0]?.id;
+        const initProvId = initialArea?.province_id || listing.province_id || districts.find((d) => d.id === Number(initDistId))?.province_id;
+        if (initProvId) provSel.value = String(initProvId);
+        populateDistricts(provSel.value, initDistId);
+        populateAreas(distSel.value, listing.area_id);
+
         const picker = initPickerMap(backdrop.querySelector('#cm-map'), {
           lat: listing.lat,
           lng: listing.lng,
@@ -2324,13 +2497,33 @@ export async function renderAdmin(root, params) {
         });
         latInput.addEventListener('change', () => picker?.setPosition(latInput.value, lngInput.value));
         lngInput.addEventListener('change', () => picker?.setPosition(latInput.value, lngInput.value));
-        backdrop.querySelector('#cm-area').addEventListener('change', (e) => {
-          const opt = e.target.selectedOptions[0];
+
+        const jumpToSelectedArea = () => {
+          const opt = areaSel.selectedOptions[0];
           if (opt && opt.dataset.lat && opt.dataset.lng) {
             latInput.value = opt.dataset.lat;
             lngInput.value = opt.dataset.lng;
             picker?.setPosition(opt.dataset.lat, opt.dataset.lng, 14);
           }
+        };
+
+        provSel.addEventListener('change', () => {
+          populateDistricts(provSel.value);
+          populateAreas(distSel.value);
+          jumpToSelectedArea();
+        });
+        distSel.addEventListener('change', () => {
+          populateAreas(distSel.value);
+          jumpToSelectedArea();
+        });
+        areaSel.addEventListener('change', () => {
+          const opt = areaSel.selectedOptions[0];
+          if (opt?.dataset.prov) provSel.value = opt.dataset.prov;
+          if (opt?.dataset.dist) {
+            populateDistricts(provSel.value, opt.dataset.dist);
+            populateAreas(opt.dataset.dist, areaSel.value);
+          }
+          jumpToSelectedArea();
         });
         const saveBtn = backdrop.querySelector('#cm-save-btn');
         saveBtn.addEventListener('click', async () => {
@@ -2532,16 +2725,20 @@ export async function renderAdmin(root, params) {
   // ROUTER
   // =========================================================
   async function renderTabContent(container) {
+    const seq = ++tabRenderSeq;
+    const isStale = () => seq !== tabRenderSeq;
+    const targetTab = activeTab;
     container.innerHTML = spinnerHtml('Loading...');
     try {
-      if (activeTab === 'overview') return await renderOverviewTab(container);
-      if (activeTab === 'settings') return await renderSettingsTab(container);
-      if (activeTab === 'listings') return await renderListingsTab(container);
-      if (activeTab === 'users') return await renderUsersTab(container);
-      if (activeTab === 'locations') return await renderLocationsTab(container);
-      if (activeTab === 'banners') return await renderBannersTab(container);
-      if (activeTab === 'messages') return await renderMessagesTab(container);
+      if (targetTab === 'overview') return await renderOverviewTab(container, isStale);
+      if (targetTab === 'settings') return await renderSettingsTab(container, isStale);
+      if (targetTab === 'listings') return await renderListingsTab(container, false, isStale);
+      if (targetTab === 'users') return await renderUsersTab(container, isStale);
+      if (targetTab === 'locations') return await renderLocationsTab(container, isStale);
+      if (targetTab === 'banners') return await renderBannersTab(container, isStale);
+      if (targetTab === 'messages') return await renderMessagesTab(container, isStale);
     } catch (err) {
+      if (isStale()) return;
       container.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message || 'Failed to load section.')}</div>`;
     }
   }
@@ -2642,16 +2839,19 @@ export async function renderAdmin(root, params) {
     root.querySelector('#adm-bell-btn')?.addEventListener('click', () => {
       if (Number(overviewCounts.pendingApprovals || 0) > 0) {
         switchTab('users', { userFilter: 'pending' });
-      } else {
+      } else if (Number(overviewCounts.unreadMessages || 0) > 0) {
         switchTab('messages', { msgFilter: 'unread' });
+      } else {
+        switchTab('messages', { msgFilter: 'all' });
       }
     });
     root.querySelector('#adm-mobile-toggle')?.addEventListener('click', () => {
       root.querySelector('.adm-shell')?.classList.toggle('is-nav-open');
     });
     root.querySelector('#adm-side-backdrop')?.addEventListener('click', closeMobileSidebar);
-    root.querySelector('#adm-logout-btn')?.addEventListener('click', async () => {
-      try {
+    root.querySelector('#adm-logout-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      await runAction(btn, async () => {
         await firebaseSignOut().catch(() => {});
         await apiRequest('/api/auth/logout', { method: 'POST' });
         state.pendingFirebaseReg = null;
@@ -2660,9 +2860,7 @@ export async function renderAdmin(root, params) {
         renderFooter();
         toast('Signed out.');
         navigate('/');
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+      });
     });
 
     if (activeTab !== 'overview') {

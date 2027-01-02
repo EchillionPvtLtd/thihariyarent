@@ -136,57 +136,30 @@ export function closeModal() {
 }
 
 export const PHONE_MEDIA = '(max-width: 720px), (max-width: 1080px) and (orientation: portrait)';
+export const USER_MAX_PHOTO_MB = 2;
+export const USER_MAX_PHOTO_BYTES = USER_MAX_PHOTO_MB * 1024 * 1024;
 
 export function isPhoneView() {
   return typeof window !== 'undefined' && window.matchMedia(PHONE_MEDIA).matches;
 }
 
-const CONFIRM_ICONS = {
-  trash: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>`,
-  warning: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/></svg>`,
-  check: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z"/><path d="m8.8 12.2 2.2 2.2 4.4-4.4"/></svg>`,
-};
-
 export function confirmAction({
-  title = 'Confirm Action',
-  message = 'Are you sure you want to continue?',
+  title = 'Confirm',
+  message = 'Are you sure?',
   confirmText = 'Confirm',
   cancelText = 'Cancel',
-  kicker,
-  iconType,
   danger = false,
 } = {}) {
   return new Promise((resolve) => {
     document.getElementById('app-confirm-backdrop')?.remove();
 
-    const text = `${title} ${message}`.toLowerCase();
-    const resolvedIcon =
-      iconType && CONFIRM_ICONS[iconType]
-        ? iconType
-        : danger && /\b(delete|remove|deny|reject|clear|permanently)\b/.test(text)
-          ? 'trash'
-          : danger
-            ? 'warning'
-            : 'check';
-    const resolvedKicker = kicker || (danger ? 'Please Confirm' : 'Confirm Action');
     const prevFocus = document.activeElement;
-
     const backdrop = document.createElement('div');
     backdrop.id = 'app-confirm-backdrop';
     backdrop.className = `cf-backdrop${danger ? ' is-danger' : ''}`;
     backdrop.innerHTML = `
       <div class="cf-dialog" role="alertdialog" aria-modal="true" aria-labelledby="cf-title" aria-describedby="cf-desc">
-        <div class="cf-accent" aria-hidden="true"></div>
-        <button type="button" class="cf-close" data-cf="cancel" aria-label="Close">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"><path d="M6 6l12 12M18 6L6 18"/></svg>
-        </button>
-        <div class="cf-head">
-          <div class="cf-icon" aria-hidden="true">${CONFIRM_ICONS[resolvedIcon]}</div>
-          <div class="cf-heading">
-            <span class="cf-kicker">${escapeHtml(resolvedKicker)}</span>
-            <h3 id="cf-title" class="cf-title">${escapeHtml(title)}</h3>
-          </div>
-        </div>
+        <h3 id="cf-title" class="cf-title">${escapeHtml(title)}</h3>
         <p id="cf-desc" class="cf-message">${escapeHtml(message)}</p>
         <div class="cf-actions">
           <button type="button" class="cf-btn cf-btn-cancel" data-cf="cancel">${escapeHtml(cancelText)}</button>
@@ -209,7 +182,7 @@ export function confirmAction({
           prevFocus.focus();
         }
         resolve(val);
-      }, 150);
+      }, 140);
     };
 
     const onKey = (e) => {
@@ -246,6 +219,40 @@ export function confirmAction({
       : backdrop.querySelector('[data-cf="ok"]');
     initialFocus?.focus();
   });
+}
+
+export function showAlert(el, message, type = 'error', { scroll = true } = {}) {
+  if (!el) return;
+  if (!message) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = `<div class="alert alert-${escapeHtml(type)}" role="alert">${escapeHtml(message)}</div>`;
+  const box = el.firstElementChild;
+  if (scroll && box && typeof box.scrollIntoView === 'function') {
+    const r = box.getBoundingClientRect();
+    if (r.top < 76 || r.bottom > window.innerHeight - 68) {
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+}
+
+export function setButtonBusy(btn, label = '') {
+  if (!btn) return () => {};
+  if (btn.dataset.origHtml === undefined) {
+    btn.dataset.origHtml = btn.innerHTML;
+  }
+  btn.disabled = true;
+  btn.classList.add('is-busy');
+  btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>${label ? `<span>${escapeHtml(label)}</span>` : ''}`;
+  return () => {
+    btn.disabled = false;
+    btn.classList.remove('is-busy');
+    if (btn.dataset.origHtml !== undefined) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  };
 }
 
 export function spinnerHtml(label = 'Loading...', size = 'md') {

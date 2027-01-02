@@ -1,4 +1,4 @@
-import { escapeHtml, initials, apiRequest, toast, icon, isPhoneView } from '../api.js';
+import { escapeHtml, initials, apiRequest, setButtonBusy, toast, icon, isPhoneView } from '../api.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { firebaseSignOut } from '../firebaseClient.js';
 
@@ -44,7 +44,8 @@ export function renderHeader() {
     path === '' ||
     path === '/login' ||
     path === '/register' ||
-    path === '/contact';
+    path === '/contact' ||
+    /^\/listings\/\d+\/?$/.test(path);
   header.classList.toggle('is-home', isHome);
   const siteName = state.settings.site_name || 'Thihariya Rent';
   const isActive = (target) => {
@@ -234,14 +235,17 @@ export function renderHeader() {
     ['/contact', 'Contact'],
   ];
 
+  const drawerStateCls = isAdmin ? 'is-admin' : user ? 'is-user' : 'is-guest';
   const drawer = document.createElement('aside');
   drawer.id = 'mobile-nav-drawer';
-  drawer.className = 'mobile-drawer';
+  drawer.className = `mobile-drawer ${drawerStateCls}`;
   drawer.setAttribute('aria-label', 'Mobile navigation');
   drawer.innerHTML = `
     <div class="drawer-head">
       <span class="drawer-title">MENU</span>
-      <button type="button" class="drawer-close" id="drawer-close-btn" aria-label="Close menu">&times;</button>
+      <button type="button" class="drawer-close" id="drawer-close-btn" aria-label="Close menu">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="square" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
+      </button>
     </div>
 
     <div class="drawer-body">
@@ -258,10 +262,11 @@ export function renderHeader() {
           .join('')}
       </nav>
 
-      ${isAdmin ? '' : `<a href="${postHref}" data-link class="btn btn-dark btn-block drawer-post-btn">POST LISTING</a>`}
-
-      <div class="drawer-account">
-        ${mobileAuthHtml}
+      <div class="drawer-bottom">
+        ${isAdmin ? '' : `<a href="${postHref}" data-link class="btn btn-dark btn-block drawer-post-btn">POST LISTING</a>`}
+        <div class="drawer-account">
+          ${mobileAuthHtml}
+        </div>
       </div>
     </div>
   `;
@@ -314,7 +319,10 @@ export function renderHeader() {
   backdrop.addEventListener('click', closeDrawer);
   drawer.querySelectorAll('a').forEach((a) => a.addEventListener('click', closeDrawer));
 
-  const doLogout = async () => {
+  const doLogout = async (e) => {
+    const btn = e?.currentTarget;
+    if (btn?.disabled) return;
+    const done = setButtonBusy(btn, 'Signing out...');
     try {
       await firebaseSignOut().catch(() => {});
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -325,6 +333,7 @@ export function renderHeader() {
       navigate('/');
     } catch (err) {
       toast(err.message, 'error');
+      done();
     }
   };
 

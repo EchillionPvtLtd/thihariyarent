@@ -4,8 +4,11 @@ import { renderListingCard } from '../components/cards.js';
 import { renderBannerSocial } from '../components/header.js';
 
 export async function renderListings(root, params) {
-  const category = params.get('category') || 'vehicle';
+  const rawCat = String(params.get('category') || '').toLowerCase();
+  const category = rawCat === 'vehicle' || rawCat === 'house' ? rawCat : 'all';
+  const isAll = category === 'all';
   const isVeh = category === 'vehicle';
+  const isHouse = category === 'house';
   const q = params.get('q') || '';
   const type = params.get('type') || '';
   const provinceId = params.get('province_id') || '';
@@ -27,12 +30,20 @@ export async function renderListings(root, params) {
         { key: '12000-20000', label: 'Rs. 12,000 – 20,000', min: '12000', max: '20000' },
         { key: '20000-', label: 'Rs. 20,000+ (Monthly)', min: '20000', max: '' },
       ]
-    : [
+    : isHouse
+    ? [
         { key: '-', label: 'Any Price', min: '', max: '' },
         { key: '-30000', label: 'Under Rs. 30,000', min: '', max: '30000' },
         { key: '30000-45000', label: 'Rs. 30,000 – 45,000', min: '30000', max: '45000' },
         { key: '45000-60000', label: 'Rs. 45,000 – 60,000', min: '45000', max: '60000' },
         { key: '60000-', label: 'Rs. 60,000+', min: '60000', max: '' },
+      ]
+    : [
+        { key: '-', label: 'Any Price', min: '', max: '' },
+        { key: '-5000', label: 'Under Rs. 5,000', min: '', max: '5000' },
+        { key: '5000-15000', label: 'Rs. 5,000 – 15,000', min: '5000', max: '15000' },
+        { key: '15000-40000', label: 'Rs. 15,000 – 40,000', min: '15000', max: '40000' },
+        { key: '40000-', label: 'Rs. 40,000+', min: '40000', max: '' },
       ];
   const featured = params.get('featured') || '';
   const sort = params.get('sort') || 'newest';
@@ -42,7 +53,7 @@ export async function renderListings(root, params) {
   root.innerHTML = `
     <div class="page-banner has-banner-social">
       <div class="container">
-        <h1>${isVeh ? 'Vehicles for Rent' : 'Properties for Rent'}</h1>
+        <h1>${isAll ? 'All Listings' : isVeh ? 'Vehicles for Rent' : 'Properties for Rent'}</h1>
       </div>
       ${renderBannerSocial()}
     </div>
@@ -60,11 +71,12 @@ export async function renderListings(root, params) {
             <form id="browse-filter-form">
               <div class="field">
                 <label>Category</label>
-                <div class="inline-mode-switch" style="width:100%;">
-                  <button type="button" style="flex:1;" data-cat-btn="vehicle" class="${isVeh ? 'active' : ''}">Vehicles</button>
-                  <button type="button" style="flex:1;" data-cat-btn="house" class="${!isVeh ? 'active' : ''}">Properties</button>
+                <div class="inline-mode-switch cat-switch-stacked">
+                  <button type="button" data-cat-btn="all" class="cat-btn-all ${isAll ? 'active' : ''}">All</button>
+                  <button type="button" data-cat-btn="vehicle" class="${isVeh ? 'active' : ''}">Vehicles</button>
+                  <button type="button" data-cat-btn="house" class="${isHouse ? 'active' : ''}">Properties</button>
                 </div>
-                <input type="hidden" name="category" value="${escapeHtml(category)}" id="f-category" />
+                <input type="hidden" name="category" value="${isAll ? '' : escapeHtml(category)}" id="f-category" />
               </div>
 
               <div class="field">
@@ -143,7 +155,8 @@ export async function renderListings(root, params) {
                   </select>
                 </div>
               `
-                  : `
+                  : isHouse
+                  ? `
                 <div class="field">
                   <label for="f-type">Property Type</label>
                   <select id="f-type" name="type" class="select">
@@ -172,6 +185,7 @@ export async function renderListings(root, params) {
                   </select>
                 </div>
               `
+                  : ''
               }
 
               <div class="field">
@@ -215,7 +229,7 @@ export async function renderListings(root, params) {
                   <option value="price_desc" ${sort === 'price_desc' ? 'selected' : ''}>Price: High to Low</option>
                   <option value="views" ${sort === 'views' ? 'selected' : ''}>Most Viewed</option>
                 </select>
-                <a href="/map?category=${escapeHtml(category)}" data-link class="btn btn-dark btn-sm">Map</a>
+                <a href="${isAll ? '/map' : `/map?category=${escapeHtml(category)}`}" data-link class="btn btn-dark btn-sm">Map</a>
               </div>
             </div>
             <div class="listings-grid" id="browse-results-grid">${spinnerHtml('Loading listings...')}</div>
@@ -242,7 +256,7 @@ export async function renderListings(root, params) {
   function collectParams() {
     const fd = new FormData(form);
     const next = new URLSearchParams();
-    next.set('category', category);
+    if (!isAll) next.set('category', category);
     for (const [k, v] of fd.entries()) {
       const val = String(v).trim();
       if (val) next.set(k, val);
@@ -255,14 +269,16 @@ export async function renderListings(root, params) {
   async function runFilter({ updateUrl = true } = {}) {
     const seq = ++reqSeq;
     const next = collectParams();
+    const qs = next.toString();
     if (updateUrl) {
-      history.replaceState({}, '', `/listings?${next.toString()}`);
+      history.replaceState({}, '', qs ? `/listings?${qs}` : '/listings');
     }
     try {
-      const res = await apiRequest(`/api/listings?${next.toString()}`);
+      const res = await apiRequest(qs ? `/api/listings?${qs}` : '/api/listings');
       if (seq !== reqSeq) return; // ignore stale response
       const list = res.listings || [];
-      countEl.innerHTML = `<strong>${list.length}</strong> ${isVeh ? 'vehicle' : 'property'} listing${list.length === 1 ? '' : 's'} found`;
+      const catLbl = isAll ? 'listing' : isVeh ? 'vehicle listing' : 'property listing';
+      countEl.innerHTML = `<strong>${list.length}</strong> ${catLbl}${list.length === 1 ? '' : 's'} found`;
       gridEl.innerHTML = list.length
         ? list.map(renderListingCard).join('')
         : `<div class="empty-state" style="grid-column:1/-1"><h3>No matching listings</h3><p>Try widening your area, price range, or keyword filter.</p></div>`;
@@ -311,7 +327,8 @@ export async function renderListings(root, params) {
 
   form.querySelectorAll('[data-cat-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      navigate(`/listings?category=${btn.dataset.catBtn}`);
+      const nextCat = btn.dataset.catBtn;
+      navigate(nextCat === 'all' ? '/listings' : `/listings?category=${nextCat}`);
     });
   });
 
@@ -348,7 +365,7 @@ export async function renderListings(root, params) {
 
   document.getElementById('reset-filters-btn').addEventListener('click', () => {
     document.body.style.overflow = '';
-    navigate(`/listings?category=${category}`);
+    navigate('/listings');
   });
 
   const filterSidebar = document.getElementById('filter-sidebar');

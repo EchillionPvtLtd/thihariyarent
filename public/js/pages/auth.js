@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, extractCoordsFromMapUrl, openModal, toast } from '../api.js';
+import { apiRequest, escapeHtml, extractCoordsFromMapUrl, openModal, setButtonBusy, showAlert, toast, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { renderHeader } from '../components/header.js';
 import {
@@ -21,6 +21,133 @@ const FIREBASE_LEGACY_FALLBACK_CODES = new Set([
   'auth/not-configured',
 ]);
 
+const PENDING_REG_KEY = 'tr_pending_signup';
+
+function savePendingSignup(email) {
+  try {
+    const clean = String(email || '').trim().toLowerCase();
+    if (clean) localStorage.setItem(PENDING_REG_KEY, clean);
+  } catch {}
+}
+
+function getPendingSignup() {
+  try {
+    return String(localStorage.getItem(PENDING_REG_KEY) || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function clearPendingSignup() {
+  try {
+    localStorage.removeItem(PENDING_REG_KEY);
+  } catch {}
+}
+
+async function fetchApprovalStatus(email) {
+  try {
+    const res = await apiRequest(`/api/auth/approval-status?email=${encodeURIComponent(email)}`);
+    return res.status || 'none';
+  } catch {
+    return 'pending';
+  }
+}
+
+function renderApprovalStateCard(root, status, email) {
+  const isDenied = status === 'denied';
+  root.innerHTML = `
+    <div class="container">
+      <div class="auth-wrap" id="reg-approval-card" style="max-width:520px;text-align:center;">
+        <span class="badge ${isDenied ? 'badge-rented' : 'badge-yellow'}" style="margin-bottom:14px;">
+          ${isDenied ? 'Rejected' : 'Pending Approval'}
+        </span>
+        <h1>${isDenied ? 'Registration Rejected' : 'Waiting for Admin Approval'}</h1>
+        <p class="auth-sub" style="margin-top:10px;">
+          ${
+            isDenied
+              ? `Your account registration${email ? ` (${escapeHtml(email)})` : ''} was rejected by the administrator.`
+              : `Your account${email ? ` (${escapeHtml(email)})` : ''} has been submitted and is waiting for admin approval.`
+          }
+        </p>
+        <p style="font-size:13.5px;color:var(--muted);margin:0 0 22px;">
+          ${
+            isDenied
+              ? 'You can go back to sign in with another account or contact us for help.'
+              : 'Once approved by the administrator, you can sign in and start uploading your listings.'
+          }
+        </p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+          ${
+            isDenied
+              ? `<button type="button" id="approval-back-login" class="btn btn-yellow">Back to Sign In</button>
+                 <a href="/contact" data-link class="btn btn-outline">Contact Support</a>`
+              : `<button type="button" id="approval-check-btn" class="btn btn-yellow">Check Status</button>
+                 <button type="button" id="approval-back-home" class="btn btn-outline">Back Home</button>`
+          }
+        </div>
+        <div style="margin-top:16px;">
+          <button type="button" id="approval-switch-acct" class="fb-text-link" style="margin-top:0;">Use another account</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('approval-back-login')?.addEventListener('click', () => {
+    clearPendingSignup();
+    navigate('/login');
+  });
+  document.getElementById('approval-back-home')?.addEventListener('click', () => {
+    navigate('/');
+  });
+  document.getElementById('approval-switch-acct')?.addEventListener('click', () => {
+    clearPendingSignup();
+    state.pendingFirebaseReg = null;
+    renderRegister(root);
+  });
+
+  const handleStatusResult = (nextStatus, manual = false) => {
+    if (!document.getElementById('reg-approval-card')) return;
+    if (nextStatus === 'denied') {
+      renderApprovalStateCard(root, 'denied', email);
+      if (manual) toast('Your registration was rejected.', 'error');
+    } else if (nextStatus === 'approved') {
+      clearPendingSignup();
+      toast('Account approved! You can sign in now.');
+      navigate('/login');
+    } else if (nextStatus === 'none') {
+      clearPendingSignup();
+      renderRegister(root);
+    } else if (manual) {
+      toast('Still waiting for admin approval.');
+    }
+  };
+
+  const checkBtn = document.getElementById('approval-check-btn');
+  checkBtn?.addEventListener('click', async () => {
+    if (checkBtn.disabled) return;
+    const done = setButtonBusy(checkBtn, 'Checking...');
+    try {
+      const next = await fetchApprovalStatus(email);
+      handleStatusResult(next, true);
+    } finally {
+      if (checkBtn.isConnected) done();
+    }
+  });
+
+  if (!isDenied && email) {
+    const onVis = async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!document.getElementById('reg-approval-card')) {
+        document.removeEventListener('visibilitychange', onVis);
+        return;
+      }
+      const next = await fetchApprovalStatus(email);
+      handleStatusResult(next, false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+  }
+}
+
 async function completeFirebaseLogin(idToken, errEl, btn, defaultLabel) {
   const res = await apiRequest('/api/auth/firebase', {
     method: 'POST',
@@ -38,6 +165,7 @@ async function completeFirebaseLogin(idToken, errEl, btn, defaultLabel) {
     return;
   }
   state.pendingFirebaseReg = null;
+  clearPendingSignup();
   await refreshBootstrap();
   renderHeader();
   toast(`Welcome back, ${res.user.name}!`);
@@ -94,21 +222,19 @@ export function renderLogin(root) {
   const errEl = document.getElementById('login-error');
   const googleBtn = document.getElementById('google-login-btn');
   googleBtn.addEventListener('click', async () => {
-    errEl.innerHTML = '';
-    googleBtn.disabled = true;
-    const origHtml = googleBtn.innerHTML;
-    googleBtn.textContent = 'Connecting to Google...';
+    if (googleBtn.disabled) return;
+    showAlert(errEl, '');
+    const doneGoogle = setButtonBusy(googleBtn, 'Connecting to Google...');
     try {
       const { idToken } = await googleSignInToken();
-      await completeFirebaseLogin(idToken, errEl, googleBtn, origHtml);
+      await completeFirebaseLogin(idToken, errEl, googleBtn, googleBtn.dataset.origHtml || 'Continue with Google');
     } catch (err) {
       const msg = err?.status ? err.message : friendlyFirebaseError(err);
       if (err?.status === 403) {
         await firebaseSignOut().catch(() => {});
       }
-      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
-      googleBtn.disabled = false;
-      googleBtn.innerHTML = origHtml;
+      showAlert(errEl, msg);
+      doneGoogle();
     }
   });
 
@@ -116,9 +242,9 @@ export function renderLogin(root) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = document.getElementById('login-submit');
+    if (btn?.disabled) return;
     errEl.innerHTML = '';
-    btn.disabled = true;
-    btn.textContent = 'Signing in...';
+    const doneLogin = setButtonBusy(btn, 'Signing in...');
     try {
       const fd = new FormData(form);
       const email = String(fd.get('email') || '').trim();
@@ -163,16 +289,35 @@ export function renderLogin(root) {
       toast(`Welcome back, ${res.user.name}!`);
       navigate(res.user.role === 'admin' ? '/admin' : '/dashboard');
     } catch (err) {
-      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
-      btn.disabled = false;
-      btn.textContent = 'Sign In';
+      showAlert(errEl, err.message);
+      doneLogin();
     }
   });
 }
 
 export function renderRegister(root) {
   if (state.user) {
+    clearPendingSignup();
     navigate(state.user.role === 'admin' ? '/admin' : '/dashboard');
+    return;
+  }
+
+  const savedPendingEmail = !state.pendingFirebaseReg ? getPendingSignup() : '';
+  if (savedPendingEmail) {
+    renderApprovalStateCard(root, 'pending', savedPendingEmail);
+    fetchApprovalStatus(savedPendingEmail).then((status) => {
+      if (!document.getElementById('reg-approval-card')) return;
+      if (status === 'denied') {
+        renderApprovalStateCard(root, 'denied', savedPendingEmail);
+      } else if (status === 'approved') {
+        clearPendingSignup();
+        toast('Account approved! You can sign in now.');
+        navigate('/login');
+      } else if (status === 'none') {
+        clearPendingSignup();
+        renderRegister(root);
+      }
+    });
     return;
   }
 
@@ -227,7 +372,7 @@ export function renderRegister(root) {
               ${avatarPreviewHtml}
               <div>
                 <input id="r-avatar" name="avatar" type="file" accept="image/*" class="input" style="padding:6px;" />
-                <div class="field-hint">JPG, PNG, or WebP. Shown on your public rental profile page.</div>
+                <div class="field-hint">JPG, PNG, or WebP (max ${USER_MAX_PHOTO_MB} MB). Shown on your public rental profile page.</div>
               </div>
             </div>
           </div>
@@ -345,10 +490,9 @@ export function renderRegister(root) {
 
   const googleRegBtn = document.getElementById('google-reg-btn');
   googleRegBtn?.addEventListener('click', async () => {
-    errEl.innerHTML = '';
-    googleRegBtn.disabled = true;
-    const origHtml = googleRegBtn.innerHTML;
-    googleRegBtn.textContent = 'Connecting to Google...';
+    if (googleRegBtn.disabled) return;
+    showAlert(errEl, '');
+    const doneGoogle = setButtonBusy(googleRegBtn, 'Connecting to Google...');
     try {
       const { idToken } = await googleSignInToken();
       const res = await apiRequest('/api/auth/firebase', {
@@ -375,9 +519,8 @@ export function renderRegister(root) {
       if (err?.status === 403) {
         await firebaseSignOut().catch(() => {});
       }
-      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
-      googleRegBtn.disabled = false;
-      googleRegBtn.innerHTML = origHtml;
+      showAlert(errEl, msg);
+      doneGoogle();
     }
   });
 
@@ -449,8 +592,14 @@ export function renderRegister(root) {
 
   document.getElementById('r-avatar').addEventListener('change', (e) => {
     const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > USER_MAX_PHOTO_BYTES) {
+      toast(`Profile photo must be ${USER_MAX_PHOTO_MB} MB or smaller.`, 'error');
+      e.target.value = '';
+      return;
+    }
     const preview = document.getElementById('reg-avatar-preview');
-    if (file && preview) {
+    if (preview) {
       const url = URL.createObjectURL(file);
       preview.outerHTML = `<img id="reg-avatar-preview" class="avatar-preview-img" src="${url}" alt="Preview" />`;
     }
@@ -501,15 +650,14 @@ export function renderRegister(root) {
       if (msg && !firstInvalid) firstInvalid = form.querySelector(`[name="${k}"]`);
     }
     if (firstInvalid) {
-      errEl.innerHTML = `<div class="alert alert-error">Please fill in all required fields highlighted in red.</div>`;
+      showAlert(errEl, 'Please fill in all required fields highlighted in red.', 'error', { scroll: false });
       firstInvalid.focus();
       firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
-    btn.disabled = true;
-    btn.textContent = 'Creating account...';
-    const resetLabel = pending ? 'Complete Sign Up' : 'Sign Up with Email';
+    if (btn?.disabled) return;
+    const doneReg = setButtonBusy(btn, 'Creating account...');
     try {
       let idToken = pending?.idToken || '';
       let useServerFallback = false;
@@ -544,25 +692,9 @@ export function renderRegister(root) {
       await firebaseSignOut().catch(() => {});
 
       if (res.pendingApproval) {
+        savePendingSignup(email);
         toast('Account submitted for admin approval.');
-        root.innerHTML = `
-          <div class="container">
-            <div class="auth-wrap" style="max-width:520px;text-align:center;">
-              <span class="badge badge-yellow" style="margin-bottom:14px;">Pending Approval</span>
-              <h1>Account Submitted</h1>
-              <p class="auth-sub" style="margin-top:10px;">
-                ${escapeHtml(res.message || 'Your account has been created and is waiting for admin approval.')}
-              </p>
-              <p style="font-size:13.5px;color:var(--muted);margin:0 0 22px;">
-                Once approved by the administrator, you can sign in and start uploading your listings.
-              </p>
-              <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-                <a href="/login" data-link class="btn btn-yellow">Go to Sign In</a>
-                <a href="/" data-link class="btn btn-outline">Back Home</a>
-              </div>
-            </div>
-          </div>
-        `;
+        renderApprovalStateCard(root, 'pending', email);
         return;
       }
       await refreshBootstrap();
@@ -575,9 +707,8 @@ export function renderRegister(root) {
         state.pendingFirebaseReg = null;
         msg = 'Your Google sign-in session expired. Please click Continue with Google again.';
       }
-      errEl.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
-      btn.disabled = false;
-      btn.textContent = resetLabel;
+      showAlert(errEl, msg);
+      doneReg();
     }
   });
 }

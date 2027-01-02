@@ -1,4 +1,4 @@
-import { escapeHtml, formatPrice, formatUnit, initials, icon } from '../api.js';
+import { escapeHtml, formatPrice, formatUnit, initials, icon, PHONE_MEDIA } from '../api.js';
 
 export function renderListingCard(listing) {
   const d = listing.details || {};
@@ -74,18 +74,22 @@ export function renderShopCard(shop) {
 
 export function renderAdBanner(banner) {
   if (!banner) return '';
-  const href = banner.link_url || '/contact';
+  const rawHref = String(banner.link_url || '/contact').trim();
+  const href = /^https?:\/\//i.test(rawHref) || (rawHref.startsWith('/') && !rawHref.startsWith('//')) || rawHref.startsWith('#')
+    ? rawHref
+    : '/contact';
   const attrs = /^https?:\/\//i.test(href)
-    ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"`
+    ? `href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"`
     : `href="${escapeHtml(href)}" data-link`;
 
   const desktopImg = banner.image_url || '';
   const mobileImg = banner.mobile_image_url || '';
   if (desktopImg || mobileImg) {
     return `
-      <a ${attrs} class="ad-banner ad-banner-img-wrap" title="${escapeHtml(banner.title)}">
+      <a ${attrs} class="ad-banner ad-banner-img-wrap is-img-loading" title="${escapeHtml(banner.title)}">
+        <span class="ad-banner-img-loader" aria-hidden="true"><span class="spinner"></span></span>
         <picture>
-          ${mobileImg ? `<source media="(max-width: 720px)" srcset="${escapeHtml(mobileImg)}" />` : ''}
+          ${mobileImg ? `<source media="${PHONE_MEDIA}" srcset="${escapeHtml(mobileImg)}" />` : ''}
           <img src="${escapeHtml(desktopImg || mobileImg)}" alt="${escapeHtml(banner.title)}" loading="lazy" />
         </picture>
       </a>

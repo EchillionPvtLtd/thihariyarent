@@ -1,7 +1,6 @@
 import { apiRequest, escapeHtml, formatPrice, formatUnit, spinnerHtml, isPhoneView } from '../api.js';
 import { state } from '../state.js';
-import { createPinIcon, buildPinPopupHtml, addTileLayer, renderPinSvg } from '../components/mapHelper.js';
-import { renderBannerSocial } from '../components/header.js';
+import { createPinIcon, buildPinPopupHtml, buildGroupPopupHtml, buildOwnerHeadHtml, groupMapPins, addTileLayer, renderPinSvg } from '../components/mapHelper.js';
 
 export async function renderMapPage(root, params) {
   const initialCategory = params.get('category') || '';
@@ -10,13 +9,6 @@ export async function renderMapPage(root, params) {
   const areas = state.locations.areas || [];
 
   root.innerHTML = `
-    <div class="page-banner has-banner-social">
-      <div class="container">
-        <h1>Map</h1>
-      </div>
-      ${renderBannerSocial()}
-    </div>
-
     <div class="map-page-bar">
       <div class="map-bar-inner">
         <select id="map-cat" class="select map-ctrl">
@@ -98,19 +90,26 @@ export async function renderMapPage(root, params) {
   addTileLayer(map);
   const markersLayer = L.layerGroup().addTo(map);
   const markerById = new Map();
+  const markerByGroupKey = new Map();
+  const groupByPinId = new Map();
+  const groupByKey = new Map();
 
   let allPins = [];
   let filteredPins = [];
+  let currentGroups = [];
   let currentBounds = [];
   let activePinId = null;
+  let activeGroupKey = null;
 
-  function setActiveMarkerVisual(pinId) {
-    markerById.forEach((m, id) => {
+  function setActiveMarkerVisual(pinId, groupKey = null) {
+    const resolvedGroupKey = groupKey || (pinId ? groupByPinId.get(pinId)?.key : null);
+    markerByGroupKey.forEach((m, key) => {
       const el = m.getElement();
       const pinBox = el?.querySelector('.drop-pin');
-      const isSelected = id === pinId;
+      const isSelected = key === resolvedGroupKey;
+      const baseZ = (groupByKey.get(key)?.items?.length || 0) > 1 ? 100 : 0;
       if (pinBox) pinBox.classList.toggle('is-selected', isSelected);
-      m.setZIndexOffset(isSelected ? 900 : 0);
+      m.setZIndexOffset(isSelected ? 900 : baseZ);
     });
     document.querySelectorAll('.map-list-item').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.pinId) === pinId);
@@ -126,32 +125,44 @@ export async function renderMapPage(root, params) {
 
   function clearSelection() {
     activePinId = null;
-    setActiveMarkerVisual(null);
+    activeGroupKey = null;
+    setActiveMarkerVisual(null, null);
     hideSheet();
     map.closePopup();
   }
 
-  function panPinVisible(marker, zoom, { forSheet = false, forPopup = false } = {}) {
+  function panPinVisible(marker, zoom, { forSheet = false, forGroupSheet = false, forPopup = false } = {}) {
     const targetZoom = Math.max(map.getZoom(), zoom || 15);
     const latLng = marker.getLatLng();
     const projected = map.project(latLng, targetZoom);
     // Offset down in screen pixels -> pin sits higher on map so bottom sheet doesn't cover it
     // Offset up in screen pixels -> pin sits lower on map so desktop popup doesn't clip at top
-    const yOffset = forSheet ? 78 : forPopup ? -112 : 0;
+    const yOffset = forGroupSheet ? 102 : forSheet ? 62 : forPopup ? -68 : 0;
     const adjusted = map.unproject([projected.x, projected.y + yOffset], targetZoom);
     map.setView(adjusted, targetZoom, { animate: true, duration: 0.3 });
   }
 
   function showMobileSheet(pin) {
     if (!sheetEl) return;
-    const idx = filteredPins.findIndex((p) => p.id === pin.id);
-    const total = filteredPins.length;
+    const gKey = groupByPinId.get(pin.id)?.key;
+    const gIdx = Math.max(0, currentGroups.findIndex((g) => g.key === gKey));
+    const total = currentGroups.length;
     const isVeh = pin.category === 'vehicle';
     const sub = pin.sub_type || (isVeh ? 'Vehicle' : 'Property');
-    const loc = [pin.area_name, sub].filter(Boolean).join(' | ');
+    const ownerName = pin.owner_shop_name || pin.owner_name || 'Rental';
+    const headParts = [sub, pin.area_name].filter(Boolean).map(escapeHtml);
+    if (total > 1) headParts.push(`${gIdx + 1} / ${total}`);
 
     sheetEl.innerHTML = `
       <button type="button" class="map-sheet-close" id="map-sheet-close" aria-label="Close preview">&times;</button>
+      ${buildOwnerHeadHtml({
+        name: ownerName,
+        avatar: pin.owner_avatar || '',
+        verified: Boolean(pin.owner_is_verified),
+        sub: headParts.join(' &bull; '),
+        userId: pin.user_id || null,
+        isSheet: true,
+      })}
       <div class="map-sheet-main">
         ${
           pin.thumbnail
@@ -159,25 +170,20 @@ export async function renderMapPage(root, params) {
             : `<div class="map-sheet-thumb card-empty">No photo</div>`
         }
         <div class="map-sheet-info">
-          <div class="map-sheet-badges">
-            <span class="mp-badge ${isVeh ? 'mp-veh' : 'mp-house'}">${isVeh ? 'Vehicle' : 'Property'}</span>
-            ${total > 1 ? `<span class="map-sheet-pos">${idx + 1} / ${total}</span>` : ''}
-          </div>
-          <div class="map-sheet-price">Rs. ${formatPrice(pin.price)} <span>${formatUnit(pin.price_unit)}</span></div>
           <div class="map-sheet-title">${escapeHtml(pin.title)}</div>
-          ${loc ? `<div class="map-sheet-meta">${escapeHtml(loc)}</div>` : ''}
+          <div class="map-sheet-price">Rs. ${formatPrice(pin.price)} <span>${formatUnit(pin.price_unit)}</span></div>
         </div>
       </div>
       <div class="map-sheet-actions">
         ${
           total > 1
             ? `
-          <button type="button" class="btn btn-outline btn-sm map-sheet-nav" id="map-sheet-prev" aria-label="Previous listing">&larr;</button>
-          <button type="button" class="btn btn-outline btn-sm map-sheet-nav" id="map-sheet-next" aria-label="Next listing">&rarr;</button>
+          <button type="button" class="btn btn-outline btn-sm map-sheet-nav" id="map-sheet-prev" aria-label="Previous location">&larr;</button>
+          <button type="button" class="btn btn-outline btn-sm map-sheet-nav" id="map-sheet-next" aria-label="Next location">&rarr;</button>
         `
             : ''
         }
-        <a href="/listings/${pin.id}" data-link class="btn btn-yellow btn-sm map-sheet-cta">View Listing</a>
+        <a href="/listings/${pin.id}" data-link class="btn btn-dark btn-sm map-sheet-cta">View Listing</a>
       </div>
     `;
     sheetEl.hidden = false;
@@ -185,24 +191,121 @@ export async function renderMapPage(root, params) {
 
     sheetEl.querySelector('#map-sheet-close')?.addEventListener('click', clearSelection);
     sheetEl.querySelector('#map-sheet-prev')?.addEventListener('click', () => {
-      if (!filteredPins.length) return;
-      const nextIdx = (idx - 1 + filteredPins.length) % filteredPins.length;
-      selectPin(filteredPins[nextIdx].id, { fromSheet: true });
+      if (!currentGroups.length) return;
+      const nextIdx = (gIdx - 1 + currentGroups.length) % currentGroups.length;
+      selectGroup(currentGroups[nextIdx]);
     });
     sheetEl.querySelector('#map-sheet-next')?.addEventListener('click', () => {
-      if (!filteredPins.length) return;
-      const nextIdx = (idx + 1) % filteredPins.length;
-      selectPin(filteredPins[nextIdx].id, { fromSheet: true });
+      if (!currentGroups.length) return;
+      const nextIdx = (gIdx + 1) % currentGroups.length;
+      selectGroup(currentGroups[nextIdx]);
     });
+  }
+
+  function showMobileGroupSheet(group) {
+    if (!sheetEl) return;
+    const gIdx = Math.max(0, currentGroups.findIndex((g) => g.key === group.key));
+    const total = currentGroups.length;
+    const items = group.items || [];
+    const first = items[0];
+    const singleOwner = new Set(items.map((x) => x.user_id)).size === 1;
+    const rentalName = singleOwner ? first.owner_shop_name || first.owner_name || 'Rental' : `${items.length} Vehicles Here`;
+    const subParts = [`${items.length} vehicle${items.length === 1 ? '' : 's'}`];
+    if (first.area_name) subParts.push(escapeHtml(first.area_name));
+    if (total > 1) subParts.push(`${gIdx + 1} / ${total}`);
+
+    sheetEl.innerHTML = `
+      <button type="button" class="map-sheet-close" id="map-sheet-close" aria-label="Close preview">&times;</button>
+      ${buildOwnerHeadHtml({
+        name: rentalName,
+        avatar: singleOwner ? first.owner_avatar || '' : '',
+        verified: singleOwner && Boolean(first.owner_is_verified),
+        sub: subParts.join(' &bull; '),
+        userId: singleOwner ? first.user_id : null,
+        countFallback: singleOwner ? null : items.length,
+        isSheet: true,
+      })}
+      <div class="mpg-list mpg-sheet-list">
+        ${items
+          .map(
+            (v) => `
+          <a href="/listings/${v.id}" data-link class="mpg-item">
+            ${
+              v.thumbnail
+                ? `<img class="mpg-thumb" src="${escapeHtml(v.thumbnail)}" alt="${escapeHtml(v.title)}" />`
+                : `<span class="mpg-thumb mpg-thumb-empty">No</span>`
+            }
+            <span class="mpg-item-body">
+              <span class="mpg-item-title">${escapeHtml(v.title)}</span>
+              <span class="mpg-item-price">Rs. ${formatPrice(v.price)} <small>${formatUnit(v.price_unit)}</small></span>
+            </span>
+          </a>
+        `
+          )
+          .join('')}
+      </div>
+      ${
+        total > 1 || (singleOwner && first.user_id)
+          ? `<div class="map-sheet-actions">
+              ${
+                total > 1
+                  ? `<button type="button" class="btn btn-outline btn-sm map-sheet-nav" id="map-sheet-prev" aria-label="Previous location">&larr;</button>
+                     <button type="button" class="btn btn-outline btn-sm map-sheet-nav" id="map-sheet-next" aria-label="Next location">&rarr;</button>`
+                  : ''
+              }
+              ${singleOwner && first.user_id ? `<a href="/users/${first.user_id}" data-link class="btn btn-dark btn-sm map-sheet-cta">View Rental Page</a>` : ''}
+            </div>`
+          : ''
+      }
+    `;
+    sheetEl.hidden = false;
+    requestAnimationFrame(() => sheetEl.classList.add('is-open'));
+    sheetEl.querySelector('#map-sheet-close')?.addEventListener('click', clearSelection);
+    sheetEl.querySelector('#map-sheet-prev')?.addEventListener('click', () => {
+      if (!currentGroups.length) return;
+      const nextIdx = (gIdx - 1 + currentGroups.length) % currentGroups.length;
+      selectGroup(currentGroups[nextIdx]);
+    });
+    sheetEl.querySelector('#map-sheet-next')?.addEventListener('click', () => {
+      if (!currentGroups.length) return;
+      const nextIdx = (gIdx + 1) % currentGroups.length;
+      selectGroup(currentGroups[nextIdx]);
+    });
+  }
+
+  function selectGroup(group, { zoom = 15 } = {}) {
+    const marker = markerByGroupKey.get(group.key);
+    if (!marker) return;
+    activePinId = group.items.length === 1 ? group.items[0].id : null;
+    activeGroupKey = group.key;
+    setActiveMarkerVisual(activePinId, group.key);
+    if (isMobileMap()) {
+      map.closePopup();
+      if (group.items.length > 1) {
+        showMobileGroupSheet(group);
+        panPinVisible(marker, zoom, { forGroupSheet: true });
+      } else {
+        showMobileSheet(group.items[0]);
+        panPinVisible(marker, zoom, { forSheet: true });
+      }
+    } else {
+      hideSheet();
+      panPinVisible(marker, zoom, { forPopup: true });
+      setTimeout(() => {
+        if (activeGroupKey === group.key && !isMobileMap()) marker.openPopup();
+      }, 140);
+    }
   }
 
   function selectPin(pinId, { fromList = false, fromSheet = false, zoom = 15 } = {}) {
     const pin = filteredPins.find((p) => p.id === pinId) || allPins.find((p) => p.id === pinId);
+    const group = groupByPinId.get(pinId);
     const marker = markerById.get(pinId);
     if (!pin || !marker) return;
 
     activePinId = pinId;
-    setActiveMarkerVisual(pinId);
+    activeGroupKey = group?.key || null;
+    setActiveMarkerVisual(pinId, activeGroupKey);
 
     if (fromList && isPhoneView()) {
       closeMapList();
@@ -218,6 +321,10 @@ export async function renderMapPage(root, params) {
       panPinVisible(marker, zoom, { forPopup: true });
       setTimeout(() => {
         if (activePinId === pinId && !isMobileMap()) {
+          if (group && group.items.length > 1) {
+            marker._restoreGroupPopup = true;
+            marker.setPopupContent(buildPinPopupHtml(pin));
+          }
           marker.openPopup();
         }
       }, fromSheet || fromList ? 320 : 120);
@@ -225,7 +332,7 @@ export async function renderMapPage(root, params) {
   }
 
   map.on('click', () => {
-    if (isMobileMap() && activePinId !== null) {
+    if (isMobileMap() && (activePinId !== null || activeGroupKey !== null)) {
       clearSelection();
     }
   });
@@ -252,7 +359,24 @@ export async function renderMapPage(root, params) {
       btn.type = 'button';
       btn.title = 'Fit all pinned places';
       btn.setAttribute('aria-label', 'Reset map view to all pinned places');
-      btn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>`;
+      btn.innerHTML = `<svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <g stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="6.8"/>
+          <line x1="12" y1="2.2" x2="12" y2="5.2"/>
+          <line x1="12" y1="18.8" x2="12" y2="21.8"/>
+          <line x1="2.2" y1="12" x2="5.2" y2="12"/>
+          <line x1="18.8" y1="12" x2="21.8" y2="12"/>
+          <circle cx="12" cy="12" r="2.7" fill="#ffffff"/>
+        </g>
+        <g stroke="#0a0a0a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="6.8"/>
+          <line x1="12" y1="2.2" x2="12" y2="5.2"/>
+          <line x1="12" y1="18.8" x2="12" y2="21.8"/>
+          <line x1="2.2" y1="12" x2="5.2" y2="12"/>
+          <line x1="18.8" y1="12" x2="21.8" y2="12"/>
+        </g>
+        <circle cx="12" cy="12" r="2.7" fill="#0a0a0a"/>
+      </svg>`;
       L.DomEvent.disableClickPropagation(btn);
       L.DomEvent.on(btn, 'click', () => {
         clearSelection();
@@ -266,6 +390,9 @@ export async function renderMapPage(root, params) {
   function drawPins(pins, fitArea = false) {
     markersLayer.clearLayers();
     markerById.clear();
+    markerByGroupKey.clear();
+    groupByPinId.clear();
+    groupByKey.clear();
     filteredPins = pins;
 
     const listEl = document.getElementById('map-sidebar-list');
@@ -275,29 +402,53 @@ export async function renderMapPage(root, params) {
     if (btnCountEl) btnCountEl.textContent = String(pins.length);
 
     if (!pins.length) {
+      currentGroups = [];
       currentBounds = [];
       clearSelection();
       listEl.innerHTML = `<div class="map-empty">No listings found.</div>`;
       return;
     }
 
+    const groups = groupMapPins(pins);
+    currentGroups = groups;
     const bounds = [];
-    pins.forEach((p) => {
-      const marker = L.marker([p.lat, p.lng], { icon: createPinIcon(p.category, p.price) });
-      marker.bindPopup(buildPinPopupHtml(p), {
-        maxWidth: 260,
-        minWidth: 240,
+    groups.forEach((g) => {
+      const isMulti = g.items.length > 1;
+      const marker = L.marker([g.lat, g.lng], {
+        icon: createPinIcon(g.category, g.items.length),
+        zIndexOffset: isMulti ? 100 : 0,
+      });
+      marker.bindPopup(isMulti ? buildGroupPopupHtml(g) : buildPinPopupHtml(g.items[0]), {
+        maxWidth: 300,
+        minWidth: 272,
         offset: [0, -2],
         autoPanPaddingTopLeft: [20, 76],
         autoPanPaddingBottomRight: [20, 24],
       });
+      marker.on('popupclose', () => {
+        if (isMulti && marker._restoreGroupPopup) {
+          marker._restoreGroupPopup = false;
+          marker.setPopupContent(buildGroupPopupHtml(g));
+        }
+        if (!isMobileMap() && activeGroupKey === g.key) {
+          activePinId = null;
+          activeGroupKey = null;
+          setActiveMarkerVisual(null, null);
+        }
+      });
       marker.on('click', (e) => {
         L.DomEvent.stopPropagation(e);
-        selectPin(p.id);
+        if (isMulti) selectGroup(g);
+        else selectPin(g.items[0].id);
       });
       marker.addTo(markersLayer);
-      markerById.set(p.id, marker);
-      bounds.push([p.lat, p.lng]);
+      markerByGroupKey.set(g.key, marker);
+      groupByKey.set(g.key, g);
+      g.items.forEach((p) => {
+        markerById.set(p.id, marker);
+        groupByPinId.set(p.id, g);
+      });
+      bounds.push([g.lat, g.lng]);
     });
 
     listEl.innerHTML = pins
@@ -329,8 +480,12 @@ export async function renderMapPage(root, params) {
     currentBounds = bounds;
     if (activePinId && !markerById.has(activePinId)) {
       clearSelection();
+    } else if (activeGroupKey && !markerByGroupKey.has(activeGroupKey)) {
+      clearSelection();
     } else if (activePinId) {
       setActiveMarkerVisual(activePinId);
+    } else if (activeGroupKey) {
+      setActiveMarkerVisual(null, activeGroupKey);
     }
 
     if (fitArea && bounds.length) {

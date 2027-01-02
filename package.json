@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning src/server.js",
     "dev": "node --watch --no-warnings=ExperimentalWarning src/server.js",
-    "seed": "node --no-warnings=ExperimentalWarning src/seed.js"
+    "seed": "node --no-warnings=ExperimentalWarning src/seed.js",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
