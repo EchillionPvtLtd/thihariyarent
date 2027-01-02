@@ -356,7 +356,7 @@ export function renderRegister(root) {
 
   root.innerHTML = `
     <div class="container">
-      <div class="auth-wrap" style="max-width:580px;">
+      <div class="auth-wrap auth-wrap-register">
         <h1>Create Account</h1>
         <p class="auth-sub" id="reg-sub-copy">Choose whether you are renting vehicles or properties (up to ${maxI} photo${maxI === 1 ? '' : 's'} per listing).</p>
         <div id="reg-error"></div>

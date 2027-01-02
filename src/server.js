@@ -1026,7 +1026,7 @@ app.get('/api/shops', asyncHandler(async (req, res) => {
       FROM users u
       LEFT JOIN areas a ON a.id = u.area_id
       LEFT JOIN districts d ON d.id = a.district_id
-      WHERE u.status = 'active' AND u.approval_status = 'approved'
+      WHERE u.status = 'active' AND u.approval_status = 'approved' AND u.role != 'admin'
         ${typeClause}
         AND ${
           featuredOnly
@@ -1836,9 +1836,9 @@ app.get('/api/admin/overview', requireAdmin, asyncHandler(async (_req, res) => {
     db.get("SELECT COUNT(*) AS cnt FROM listings WHERE category = 'vehicle'"),
     db.get("SELECT COUNT(*) AS cnt FROM listings WHERE category = 'house'"),
     db.get('SELECT COUNT(*) AS cnt FROM listings WHERE is_featured = 1'),
-    db.get('SELECT COUNT(*) AS cnt FROM users'),
-    db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_featured_shop = 1'),
-    db.get("SELECT COUNT(*) AS cnt FROM users WHERE approval_status = 'pending'"),
+    db.get("SELECT COUNT(*) AS cnt FROM users WHERE role != 'admin'"),
+    db.get("SELECT COUNT(*) AS cnt FROM users WHERE role != 'admin' AND is_featured_shop = 1"),
+    db.get("SELECT COUNT(*) AS cnt FROM users WHERE role != 'admin' AND approval_status = 'pending'"),
     db.get('SELECT COUNT(*) AS cnt FROM contact_messages WHERE is_read = 0'),
     db.get('SELECT COUNT(*) AS cnt FROM areas'),
     db.get('SELECT COUNT(*) AS cnt FROM ad_banners WHERE is_active = 1'),
@@ -1856,9 +1856,9 @@ app.get('/api/admin/overview', requireAdmin, asyncHandler(async (_req, res) => {
        ORDER BY total DESC, name ASC
        LIMIT 8`
     ),
-    db.all('SELECT approval_status, COUNT(*) AS cnt FROM users GROUP BY approval_status'),
-    db.all('SELECT account_type, COUNT(*) AS cnt FROM users GROUP BY account_type'),
-    db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_verified = 1'),
+    db.all("SELECT approval_status, COUNT(*) AS cnt FROM users WHERE role != 'admin' GROUP BY approval_status"),
+    db.all("SELECT account_type, COUNT(*) AS cnt FROM users WHERE role != 'admin' GROUP BY account_type"),
+    db.get("SELECT COUNT(*) AS cnt FROM users WHERE role != 'admin' AND is_verified = 1"),
     db.all(
       `SELECT strftime('%Y-%m', created_at) AS month,
               SUM(CASE WHEN category = 'vehicle' THEN 1 ELSE 0 END) AS vehicles,
@@ -2391,7 +2391,8 @@ app.get('/api/admin/users', requireAdmin, asyncHandler(async (_req, res) => {
               (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.category = 'house') AS house_count
        FROM users u
        LEFT JOIN areas a ON a.id = u.area_id
-       ORDER BY CASE WHEN u.approval_status = 'pending' THEN 0 ELSE 1 END, u.role DESC, u.is_featured_shop DESC, u.id DESC`
+       WHERE u.role != 'admin'
+       ORDER BY CASE WHEN u.approval_status = 'pending' THEN 0 ELSE 1 END, u.is_featured_shop DESC, u.id DESC`
     )
   ).map((r) => {
     const o = Object.assign({}, r);

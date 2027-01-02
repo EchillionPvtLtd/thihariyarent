@@ -1219,7 +1219,7 @@ export async function renderAdmin(root, params) {
               <th>Rate</th>
               <th>Status</th>
               <th>Featured</th>
-              <th style="text-align:right;">Actions</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -1548,7 +1548,7 @@ export async function renderAdmin(root, params) {
               <th>Category &amp; Quota</th>
               <th>Flags</th>
               <th>Access</th>
-              <th style="text-align:right;">Actions</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
