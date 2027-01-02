@@ -1147,6 +1147,21 @@ button {
   display: none;
 }
 
+.ui-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  background-color: currentColor;
+  -webkit-mask-image: var(--ui-icon);
+  mask-image: var(--ui-icon);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1868,8 +1883,9 @@ button {
     --fold-gap: 10px;
     --fold-pad-x: var(--fold-gap);
     background: #ffffff;
-    height: clamp(500px, 78svh, 680px);
-    min-height: 490px;
+    height: calc(100vh - 62px);
+    height: calc(100svh - 62px);
+    min-height: 580px;
     padding: var(--fold-gap) var(--fold-pad-x);
     gap: var(--fold-gap);
   }
@@ -8180,7 +8196,8 @@ select,
     transition: background 0.14s ease, color 0.14s ease;
   }
 
-  .hero-corner-btn svg {
+  .hero-corner-btn svg,
+  .hero-corner-btn .ui-icon {
     width: clamp(24px, 4.8vw, 32px);
     height: clamp(24px, 4.8vw, 32px);
   }

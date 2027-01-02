@@ -1,4 +1,4 @@
-import { escapeHtml, initials, apiRequest, setButtonBusy, toast, icon, isPhoneView } from '../api.js';
+import { escapeHtml, initials, apiRequest, setButtonBusy, toast, icon, uiIcon, isPhoneView } from '../api.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { firebaseSignOut } from '../firebaseClient.js';
 
@@ -178,11 +178,11 @@ export function renderHeader() {
   const acctActive = isAdmin ? isActive('/admin') : user ? isActive('/dashboard') : isActive('/login') || isActive('/register');
   bottomNav.innerHTML = `
     <a href="/" data-link class="bnav-item ${isActive('/')}">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M3 11 12 3l9 8"/><path d="M5 10v11h14V10"/></svg>
+      ${uiIcon('home', 20)}
       <span>Home</span>
     </a>
     <a href="/listings" data-link class="bnav-item ${isActive('/listings')}">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+      ${uiIcon('list', 21)}
       <span>Listings</span>
     </a>
     <a href="${postHref}" data-link class="bnav-post" aria-label="Post a listing" title="Post">
@@ -192,16 +192,11 @@ export function renderHeader() {
       </span>
     </a>
     <a href="/map" data-link class="bnav-item ${isActive('/map')}">
-      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12 1.8c-3.15 0-5.7 2.48-5.7 5.55 0 4.05 4.85 8.2 5.13 8.44.32.28.82.28 1.14 0 .28-.24 5.13-4.39 5.13-8.44 0-3.07-2.55-5.55-5.7-5.55Zm0 7.75a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5Z" fill="currentColor"/>
-        <ellipse cx="12" cy="17.5" rx="3.1" ry="1.05" stroke="currentColor" stroke-width="1.5"/>
-        <path d="M6.4 15.1 3.4 16.1 2 21.4l6.5-1.7 7 1.9 6.5-1.9-1.4-5.2-3-.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M8.5 19.7v-2.8M15.5 21.6v-2.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" opacity="0.65"/>
-      </svg>
+      ${uiIcon('map', 21)}
       <span>Map</span>
     </a>
     <a href="${acctHref}" data-link class="bnav-item ${acctActive}">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>
+      ${uiIcon(isAdmin ? 'dashboard' : 'key', 20)}
       <span>${acctLabel}</span>
     </a>
   `;

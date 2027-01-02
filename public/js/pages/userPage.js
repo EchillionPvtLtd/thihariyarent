@@ -1,4 +1,4 @@
-import { getCachedApi, escapeHtml, initials, cleanPhoneHref, whatsappHref, nativeShare, spinnerHtml, icon, toast, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
+import { getCachedApi, escapeHtml, initials, cleanPhoneHref, whatsappHref, nativeShare, spinnerHtml, icon, uiIcon, toast, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
 import { state } from '../state.js';
 import { renderListingCard } from '../components/cards.js';
 
@@ -8,7 +8,7 @@ const backArrowSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none
 const cameraSvg = `<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9a3.75 3.75 0 1 0 0 7.5A3.75 3.75 0 0 0 12 9Z"/><path fill-rule="evenodd" d="M9.344 3.071a49.52 49.52 0 0 1 5.312 0c.967.052 1.83.585 2.332 1.39l.821 1.317c.24.383.645.643 1.11.71.386.054.77.113 1.152.177 1.432.239 2.429 1.493 2.429 2.909V18a3 3 0 0 1-3 3h-15a3 3 0 0 1-3-3V9.574c0-1.416.997-2.67 2.429-2.909.382-.064.766-.123 1.151-.178a1.56 1.56 0 0 0 1.11-.71l.822-1.315a2.942 2.942 0 0 1 2.332-1.39ZM6.75 12.75a5.25 5.25 0 1 1 10.5 0 5.25 5.25 0 0 1-10.5 0Zm12-1.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Z" clip-rule="evenodd"/></svg>`;
 const plusSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 const editSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-const logoutSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true"><path d="M9 21H5V3h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>`;
+const logoutSvg = uiIcon('logout', 16);
 
 export async function renderUserPage(root, userId) {
   return renderUserProfileView(root, userId, { embedded: false });

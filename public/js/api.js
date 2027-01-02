@@ -349,13 +349,19 @@ export async function nativeShare({ title, text, url, imageUrl, filename = 'shar
 }
 
 // Sparse, plain monochrome functional SVG icons (no decorative AI glyphs)
+export function uiIcon(name, size = 18, extraCls = '') {
+  const safe = String(name || '').replace(/[^a-z0-9_-]/gi, '');
+  const sz = Number(size) || 18;
+  return `<span class="ui-icon${extraCls ? ` ${extraCls}` : ''}" style="--ui-icon:url('/images/icons/${safe}.png?v=1');width:${sz}px;height:${sz}px;" aria-hidden="true"></span>`;
+}
+
 export const icon = {
-  pin: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21Z"/><circle cx="12" cy="9.5" r="2.5"/></svg>`,
+  pin: uiIcon('location', 14),
   camera: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="7" width="18" height="13" rx="1"/><path d="M8 7l1.5-3h5L16 7"/><circle cx="12" cy="13.5" r="3"/></svg>`,
   eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><path d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>`,
   share: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><path d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z"/></svg>`,
   shareCurve: `<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M14 5v4C7 10 4 15 3 20c2.5-3.5 6-5.1 11-5.1V19l7-7-7-7Z"/></svg>`,
-  phone: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 3.1 5.2 2 2 0 0 1 5.1 3h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.4 2.1L9.1 11a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.9.6 2.9.7A2 2 0 0 1 22 16.9Z"/></svg>`,
+  phone: uiIcon('telephone', 14),
   whatsapp: `<svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true" style="flex-shrink:0"><path fill="#25D366" d="M16 2C8.28 2 2 8.28 2 16c0 2.47.65 4.88 1.88 7.01L2 30l7.19-1.85A13.94 13.94 0 0 0 16 30c7.72 0 14-6.28 14-14S23.72 2 16 2Z"/><path fill="#fff" d="M23.16 19.9c-.31-.16-1.85-.91-2.14-1.02-.29-.1-.5-.16-.7.16-.21.31-.81 1.02-.99 1.22-.18.21-.37.24-.68.08-.31-.16-1.33-.49-2.53-1.56-.93-.83-1.56-1.86-1.75-2.17-.18-.31-.02-.48.14-.64.14-.14.31-.37.47-.55.16-.18.21-.31.31-.52.1-.21.05-.39-.03-.55-.08-.16-.7-1.69-.96-2.32-.25-.61-.51-.53-.7-.54h-.6c-.21 0-.55.08-.83.39-.29.31-1.09 1.07-1.09 2.6s1.12 3.02 1.28 3.23c.16.21 2.2 3.36 5.34 4.71.75.32 1.33.52 1.78.66.75.24 1.43.2 1.97.12.6-.09 1.85-.76 2.11-1.49.26-.73.26-1.35.18-1.49-.08-.13-.29-.21-.6-.37Z"/></svg>`,
   facebook: `<svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true" style="flex-shrink:0"><circle cx="16" cy="16" r="14" fill="#1877F2"/><path fill="#fff" d="M18.4 29.8V17.4h4.1l.6-4.8h-4.7V9.5c0-1.4.4-2.3 2.4-2.3h2.5V2.9c-.4-.1-1.9-.2-3.7-.2-3.6 0-6.1 2.2-6.1 6.3v3.6H9.4v4.8h4.1v12.4c.8.1 1.6.2 2.5.2.8 0 1.6-.1 2.4-.2Z"/></svg>`,
   instagram: `<svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true" style="flex-shrink:0"><defs><radialGradient id="igGrad" cx="30%" cy="107%" r="150%"><stop offset="0%" stop-color="#fdf497"/><stop offset="5%" stop-color="#fdf497"/><stop offset="45%" stop-color="#fd5949"/><stop offset="60%" stop-color="#d6249f"/><stop offset="90%" stop-color="#285AEB"/></radialGradient></defs><rect x="2" y="2" width="28" height="28" rx="7" fill="url(#igGrad)"/><rect x="7" y="7" width="18" height="18" rx="5" fill="none" stroke="#fff" stroke-width="2.2"/><circle cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-width="2.2"/><circle cx="21.8" cy="10.2" r="1.4" fill="#fff"/></svg>`,
