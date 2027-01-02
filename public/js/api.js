@@ -60,8 +60,47 @@ export function whatsappHref(wa, fallbackPhone, title) {
   return `https://wa.me/${num}?text=${msg}`;
 }
 
+const _apiGetCache = new Map();
+const _apiGetInflight = new Map();
+const API_CACHE_MAX = 80;
+
+export function clearApiCache() {
+  _apiGetCache.clear();
+}
+
+export function peekApiCache(url) {
+  const entry = _apiGetCache.get(url);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    _apiGetCache.delete(url);
+    return undefined;
+  }
+  return entry.value;
+}
+
+export async function getCachedApi(url, ttlMs = 25_000) {
+  const hit = peekApiCache(url);
+  if (hit !== undefined) return hit;
+  if (_apiGetInflight.has(url)) return _apiGetInflight.get(url);
+  const p = apiRequest(url)
+    .then((data) => {
+      if (_apiGetCache.size >= API_CACHE_MAX) {
+        const oldest = _apiGetCache.keys().next().value;
+        if (oldest !== undefined) _apiGetCache.delete(oldest);
+      }
+      _apiGetCache.set(url, { value: data, expiresAt: Date.now() + ttlMs });
+      return data;
+    })
+    .finally(() => {
+      _apiGetInflight.delete(url);
+    });
+  _apiGetInflight.set(url, p);
+  return p;
+}
+
 export async function apiRequest(url, options = {}) {
   const opts = { credentials: 'same-origin', ...options };
+  const method = String(opts.method || 'GET').toUpperCase();
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') {
     opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
     opts.body = JSON.stringify(opts.body);
@@ -86,6 +125,9 @@ export async function apiRequest(url, options = {}) {
     err.data = data;
     if (res.status === 503 && data.code === 'DB_OFFLINE') err.isOffline = true;
     throw err;
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    clearApiCache();
   }
   return data;
 }

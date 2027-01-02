@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, formatPrice, formatUnit, spinnerHtml, isPhoneView } from '../api.js';
+import { getCachedApi, escapeHtml, formatPrice, formatUnit, spinnerHtml, isPhoneView } from '../api.js';
 import { state } from '../state.js';
 import { createPinIcon, buildPinPopupHtml, buildGroupPopupHtml, buildOwnerHeadHtml, groupMapPins, addTileLayer, renderPinSvg } from '../components/mapHelper.js';
 
@@ -103,6 +103,7 @@ export async function renderMapPage(root, params) {
 
   function setActiveMarkerVisual(pinId, groupKey = null) {
     const resolvedGroupKey = groupKey || (pinId ? groupByPinId.get(pinId)?.key : null);
+    mapEl.classList.toggle('has-active-pin', Boolean(resolvedGroupKey));
     markerByGroupKey.forEach((m, key) => {
       const el = m.getElement();
       const pinBox = el?.querySelector('.drop-pin');
@@ -516,7 +517,7 @@ export async function renderMapPage(root, params) {
   }
 
   try {
-    const res = await apiRequest('/api/listings/map');
+    const res = await getCachedApi('/api/listings/map', 25_000);
     allPins = res.pins || [];
     applyLocalFilter(true);
 

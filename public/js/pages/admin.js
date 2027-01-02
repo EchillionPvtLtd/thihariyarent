@@ -657,46 +657,70 @@ export async function renderAdmin(root, params) {
               </div>
             </div>
             <div class="field">
-              <label>Home Hero Title</label>
+              <label>Home Hero Title (SEO fallback)</label>
               <input name="hero_title" class="input" value="${escapeHtml(s.hero_title || '')}" />
             </div>
             <div class="field">
               <label>Home Hero Subtitle</label>
               <textarea name="hero_subtitle" class="textarea" style="min-height:70px;">${escapeHtml(s.hero_subtitle || '')}</textarea>
             </div>
-            <div class="field" style="margin-top:8px;">
-              <label>Desktop Hero Banner Image (PC &amp; landscape tablets)</label>
-              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:6px;">
-                <div style="width:208px;height:117px;background:#141414;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">
-                  <img id="s-hero-desktop-preview" src="${escapeHtml(s.hero_desktop_image || '/images/hero-banner.jpg')}" alt="Desktop hero preview" style="width:100%;height:100%;object-fit:cover;display:block;" />
+            <div class="adm-hero-text-box">
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+                <strong style="font-size:13.5px;">Hero Card Overlay Text (Responsive — no cuts on any phone)</strong>
+                <label class="checkbox-row" style="margin:0;font-size:12.5px;">
+                  <input type="checkbox" name="hero_show_overlay_text" value="1" ${s.hero_show_overlay_text === '0' ? '' : 'checked'} />
+                  Show text overlay on hero
+                </label>
+              </div>
+              <div class="form-grid-3">
+                <div class="field">
+                  <label>Line 1 (Bold Display)</label>
+                  <input name="hero_text_line1" class="input" maxlength="60" value="${escapeHtml(s.hero_text_line1 ?? 'RENT VEHICLES')}" placeholder="RENT VEHICLES" />
                 </div>
-                <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
-                  <input id="s-hero-desktop-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
-                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                    <button type="button" class="btn btn-sm btn-dark" id="s-hero-desktop-upload-btn">Upload Desktop Image</button>
-                    <button type="button" class="btn btn-sm btn-danger" id="s-hero-desktop-reset-btn" ${s.hero_desktop_image ? '' : 'hidden'}>Reset to Default</button>
-                    <span class="adm-muted" id="s-hero-desktop-status">${s.hero_desktop_image ? 'Using custom uploaded image' : 'Using default built-in image'}</span>
-                  </div>
-                  <div class="field-hint">Recommended size: <strong>1600 &times; 900 px</strong> (or <strong>1920 &times; 1080 px</strong>, 16:9 ratio, min 1344 &times; 756 px). Keep the left side darker for white title text. JPG, PNG, WebP, or GIF, max 6 MB.</div>
+                <div class="field">
+                  <label>Line 2 (Bold Display)</label>
+                  <input name="hero_text_line2" class="input" maxlength="60" value="${escapeHtml(s.hero_text_line2 ?? '& PROPERTIES')}" placeholder="& PROPERTIES" />
+                </div>
+                <div class="field">
+                  <label>Line 3 (Subtitle)</label>
+                  <input name="hero_text_line3" class="input" maxlength="60" value="${escapeHtml(s.hero_text_line3 ?? 'IN THIHARIYA & NEARBY')}" placeholder="IN THIHARIYA & NEARBY" />
                 </div>
               </div>
+              <div class="form-grid-2">
+                <div class="field">
+                  <label>Mobile Text Color</label>
+                  <select name="hero_mobile_text_theme" class="select">
+                    <option value="dark" ${s.hero_mobile_text_theme === 'light' ? '' : 'selected'}>Black text (for light / yellow bg)</option>
+                    <option value="light" ${s.hero_mobile_text_theme === 'light' ? 'selected' : ''}>White text (for dark bg)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Desktop Text Color</label>
+                  <select name="hero_desktop_text_theme" class="select">
+                    <option value="light" ${s.hero_desktop_text_theme === 'dark' ? '' : 'selected'}>White text (for dark bg)</option>
+                    <option value="dark" ${s.hero_desktop_text_theme === 'dark' ? '' : 'selected'}>Black text (for light / yellow bg)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-hint">Text stays crisp and scales smoothly across all phones and PCs while background slides swipe behind it.</div>
             </div>
-            <div class="field" style="margin-top:8px;">
-              <label>Mobile Hero Banner Image (phones &le; 720px)</label>
-              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:6px;">
-                <div style="width:168px;height:140px;background:#000000;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">
-                  <img id="s-hero-mobile-preview" src="${escapeHtml(s.hero_mobile_image || '/images/hero-mobile-banner.jpg?v=14')}" alt="Mobile hero preview" style="width:100%;height:100%;object-fit:contain;display:block;" />
-                </div>
-                <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
-                  <input id="s-hero-mobile-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
-                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                    <button type="button" class="btn btn-sm btn-dark" id="s-hero-mobile-upload-btn">Upload Mobile Image</button>
-                    <button type="button" class="btn btn-sm btn-danger" id="s-hero-mobile-reset-btn" ${s.hero_mobile_image ? '' : 'hidden'}>Reset to Default</button>
-                    <span class="adm-muted" id="s-hero-mobile-status">${s.hero_mobile_image ? 'Using custom uploaded image' : 'Using default built-in image'}</span>
-                  </div>
-                  <div class="field-hint">Recommended size: <strong>1200 &times; 1000 px</strong> (6:5 ratio, fills the banner edge-to-edge). JPG, PNG, WebP, or GIF, max 6 MB.</div>
-                </div>
+            <div class="field" style="margin-top:14px;">
+              <label>Desktop Hero Background Slides (PC &amp; landscape tablets)</label>
+              <div class="adm-hero-slides" id="s-hero-desktop-slides"></div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;">
+                <input id="s-hero-desktop-files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;flex:1;min-width:200px;" />
+                <button type="button" class="btn btn-sm btn-dark" id="s-hero-desktop-upload-btn">Upload Slide(s)</button>
               </div>
+              <div class="field-hint">Add up to 10 slides (<strong>1600 &times; 900 px</strong>, 16:9 recommended). Multiple slides auto-swipe every 4.2s.</div>
+            </div>
+            <div class="field" style="margin-top:14px;">
+              <label>Mobile Hero Background Slides (phones &le; 720px)</label>
+              <div class="adm-hero-slides" id="s-hero-mobile-slides"></div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;">
+                <input id="s-hero-mobile-files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;flex:1;min-width:200px;" />
+                <button type="button" class="btn btn-sm btn-dark" id="s-hero-mobile-upload-btn">Upload Slide(s)</button>
+              </div>
+              <div class="field-hint">Add up to 10 slides (<strong>1200 &times; 900 px</strong>, 4:3 recommended). Keep the left side bright/clean if using black text. Multiple slides auto-swipe every 4.2s.</div>
             </div>
           </div>
 
@@ -724,6 +748,7 @@ export async function renderAdmin(root, params) {
               <div class="field">
                 <label>Contact Phone / WhatsApp</label>
                 <input name="contact_phone" class="input" value="${escapeHtml(s.contact_phone || '')}" />
+                <div class="field-hint">Also used as the WhatsApp number shown for NIC verification during signup.</div>
               </div>
               <div class="field">
                 <label>Contact Email</label>
@@ -808,9 +833,11 @@ export async function renderAdmin(root, params) {
       const done = setButtonBusy(saveBtn, 'Saving...');
       try {
         const fd = new FormData(e.target);
+        const payload = Object.fromEntries(fd.entries());
+        payload.hero_show_overlay_text = e.target.querySelector('[name="hero_show_overlay_text"]')?.checked ? '1' : '0';
         await apiRequest('/api/admin/settings', {
           method: 'PUT',
-          body: Object.fromEntries(fd.entries()),
+          body: payload,
         });
         await refreshBootstrap();
         renderHeader();
@@ -824,85 +851,163 @@ export async function renderAdmin(root, params) {
       }
     });
 
-    const bindHeroImageControl = ({ prefix, endpoint, defaultSrc, label }) => {
-      const fileEl = document.getElementById(`${prefix}-file`);
-      const previewEl = document.getElementById(`${prefix}-preview`);
-      const uploadBtn = document.getElementById(`${prefix}-upload-btn`);
-      const resetBtn = document.getElementById(`${prefix}-reset-btn`);
-      const statusEl = document.getElementById(`${prefix}-status`);
-      const alertBox = document.getElementById('admin-settings-alert');
+    const readSlidesFromSettings = (settingsObj, variant) => {
+      const raw = settingsObj?.[`hero_${variant}_images`];
+      let arr = [];
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) arr = parsed.filter((u) => typeof u === 'string' && u.trim());
+        } catch {
+          arr = [];
+        }
+      }
+      if (!arr.length && settingsObj?.[`hero_${variant}_image`]) {
+        arr = [settingsObj[`hero_${variant}_image`]];
+      }
+      return arr;
+    };
 
-      fileEl?.addEventListener('change', () => {
-        const file = fileEl.files?.[0];
-        if (!file) return;
-        const objUrl = URL.createObjectURL(file);
-        previewEl.src = objUrl;
-        previewEl.onload = () => URL.revokeObjectURL(objUrl);
-      });
+    const bindHeroSlidesControl = ({ variant, prefix, defaultSrc, label }) => {
+      const stripEl = document.getElementById(`${prefix}-slides`);
+      const fileEl = document.getElementById(`${prefix}-files`);
+      const uploadBtn = document.getElementById(`${prefix}-upload-btn`);
+      const alertBox = document.getElementById('admin-settings-alert');
+      let slides = readSlidesFromSettings(s, variant);
+
+      const paint = () => {
+        if (!stripEl) return;
+        if (!slides.length) {
+          stripEl.innerHTML = `
+            <div class="adm-hero-slide is-default">
+              <img src="${escapeHtml(defaultSrc)}" alt="Default ${escapeHtml(label)}" />
+              <span class="adm-hero-slide-idx">Default</span>
+            </div>
+            <span class="adm-muted" style="font-size:12.5px;">Using built-in background. Upload 1 or more images to replace or auto-swipe.</span>
+          `;
+          return;
+        }
+        stripEl.innerHTML = slides
+          .map(
+            (url, idx) => `
+            <div class="adm-hero-slide">
+              <img src="${escapeHtml(url)}" alt="${escapeHtml(label)} slide ${idx + 1}" />
+              <span class="adm-hero-slide-idx">#${idx + 1}</span>
+              <div class="adm-hero-slide-actions">
+                <button type="button" data-mv-prev="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move left">&larr;</button>
+                <button type="button" data-mv-next="${idx}" ${idx === slides.length - 1 ? 'disabled' : ''} title="Move right">&rarr;</button>
+                <button type="button" data-rm-slide="${idx}" class="is-danger" title="Remove slide">&times;</button>
+              </div>
+            </div>
+          `
+          )
+          .join('');
+
+        stripEl.querySelectorAll('[data-mv-prev]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const idx = Number(b.dataset.mvPrev);
+            if (idx <= 0) return;
+            const next = slides.slice();
+            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+            await saveOrder(next, b);
+          });
+        });
+        stripEl.querySelectorAll('[data-mv-next]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const idx = Number(b.dataset.mvNext);
+            if (idx >= slides.length - 1) return;
+            const next = slides.slice();
+            [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+            await saveOrder(next, b);
+          });
+        });
+        stripEl.querySelectorAll('[data-rm-slide]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const idx = Number(b.dataset.rmSlide);
+            const targetUrl = slides[idx];
+            if (!targetUrl) return;
+            const ok = await confirmAction({
+              title: `Remove ${label} Slide`,
+              message: `Delete slide #${idx + 1} from ${label.toLowerCase()}?`,
+              confirmText: 'Delete Slide',
+              danger: true,
+            });
+            if (!ok) return;
+            alertBox.innerHTML = '';
+            await runAction(b, async () => {
+              const data = await apiRequest(`/api/admin/settings/hero-${variant}-images`, {
+                method: 'DELETE',
+                body: { url: targetUrl },
+              });
+              slides = data.images || [];
+              await refreshBootstrap();
+              paint();
+              showAlert(alertBox, `${label} slide removed.`, 'success');
+              toast('Slide removed.');
+            });
+          });
+        });
+      };
+
+      const saveOrder = async (nextUrls, triggerBtn) => {
+        alertBox.innerHTML = '';
+        await runAction(triggerBtn, async () => {
+          const data = await apiRequest(`/api/admin/settings/hero-${variant}-images/order`, {
+            method: 'PUT',
+            body: { urls: nextUrls },
+          });
+          slides = data.images || nextUrls;
+          await refreshBootstrap();
+          paint();
+          toast('Slide order updated.');
+        });
+      };
 
       uploadBtn?.addEventListener('click', async () => {
-        const file = fileEl?.files?.[0];
-        if (!file) {
-          toast('Please choose an image file first.', 'error');
+        const files = Array.from(fileEl?.files || []);
+        if (!files.length) {
+          toast('Please select one or more image files first.', 'error');
           return;
         }
         const ok = await confirmAction({
-          title: `Update ${label}`,
-          message: `Upload and immediately set this image as the ${label.toLowerCase()}?`,
-          confirmText: 'Upload Image',
+          title: `Upload ${label} Slide${files.length > 1 ? 's' : ''}`,
+          message: `Upload ${files.length} image${files.length > 1 ? 's' : ''} to ${label.toLowerCase()}?`,
+          confirmText: 'Upload',
         });
         if (!ok) return;
         alertBox.innerHTML = '';
         await runAction(uploadBtn, async () => {
           const fd = new FormData();
-          fd.set('image', file);
-          const data = await apiRequest(endpoint, { method: 'POST', body: fd });
-          await refreshBootstrap();
-          previewEl.src = data.url;
+          for (const f of files) fd.append('images', f);
+          const data = await apiRequest(`/api/admin/settings/hero-${variant}-images`, {
+            method: 'POST',
+            body: fd,
+          });
+          slides = data.images || [];
           fileEl.value = '';
-          resetBtn.hidden = false;
-          statusEl.textContent = 'Using custom uploaded image';
-          showAlert(alertBox, `${label} updated.`, 'success');
-          toast(`${label} updated.`);
+          await refreshBootstrap();
+          paint();
+          showAlert(alertBox, `${files.length} ${label.toLowerCase()} slide${files.length > 1 ? 's' : ''} added.`, 'success');
+          toast('Hero slides uploaded.');
           uploadBtn.disabled = false;
         });
       });
 
-      resetBtn?.addEventListener('click', async () => {
-        const ok = await confirmAction({
-          title: `Reset ${label}`,
-          message: `Remove the custom ${label.toLowerCase()} and restore the default banner?`,
-          confirmText: 'Reset to Default',
-          danger: true,
-        });
-        if (!ok) return;
-        alertBox.innerHTML = '';
-        await runAction(resetBtn, async () => {
-          await apiRequest(endpoint, { method: 'DELETE' });
-          await refreshBootstrap();
-          previewEl.src = defaultSrc;
-          fileEl.value = '';
-          resetBtn.hidden = true;
-          statusEl.textContent = 'Using default built-in image';
-          showAlert(alertBox, `${label} reset to default.`, 'success');
-          toast(`${label} reset to default.`);
-          resetBtn.disabled = false;
-        });
-      });
+      paint();
     };
 
-    bindHeroImageControl({
+    bindHeroSlidesControl({
+      variant: 'desktop',
       prefix: 's-hero-desktop',
-      endpoint: '/api/admin/settings/hero-desktop-image',
       defaultSrc: '/images/hero-banner.jpg',
-      label: 'Desktop Hero Image',
+      label: 'Desktop Hero',
     });
 
-    bindHeroImageControl({
+    bindHeroSlidesControl({
+      variant: 'mobile',
       prefix: 's-hero-mobile',
-      endpoint: '/api/admin/settings/hero-mobile-image',
       defaultSrc: '/images/hero-mobile-banner.jpg?v=14',
-      label: 'Mobile Hero Image',
+      label: 'Mobile Hero',
     });
 
     document.getElementById('admin-password-form')?.addEventListener('submit', async (e) => {
@@ -1272,7 +1377,7 @@ export async function renderAdmin(root, params) {
       if (userFilter === 'vehicle' && u.account_type !== 'vehicle') return false;
       if (userFilter === 'house' && u.account_type !== 'house') return false;
       if (q) {
-        const hay = `${u.name || ''} ${u.shop_name || ''} ${u.email || ''} ${u.phone || ''} ${u.area_name || ''}`.toLowerCase();
+        const hay = `${u.name || ''} ${u.shop_name || ''} ${u.email || ''} ${u.phone || ''} ${u.nic_number || ''} ${u.area_name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1352,6 +1457,7 @@ export async function renderAdmin(root, params) {
                             ${u.is_verified ? icon.verifiedTick : ''}
                           </a>
                           <div class="adm-muted">${escapeHtml(u.email)}</div>
+                          ${u.nic_number ? `<div class="adm-muted" style="font-weight:700;color:var(--ink);">NIC: ${escapeHtml(u.nic_number)}</div>` : ''}
                           <div class="adm-item-sub">
                             <span class="badge ${u.role === 'admin' ? 'badge-dark' : 'badge-light'}">${escapeHtml(u.role)}</span>
                             <span class="adm-muted">${escapeHtml(u.area_name || 'No area')}${u.phone ? ` | ${escapeHtml(u.phone)}` : ''}</span>
@@ -1416,6 +1522,7 @@ export async function renderAdmin(root, params) {
                       ${u.is_verified ? icon.verifiedTick : ''}
                     </a>
                     <div class="adm-muted">${escapeHtml(u.email)}</div>
+                    ${u.nic_number ? `<div class="adm-muted" style="font-weight:700;color:var(--ink);">NIC: ${escapeHtml(u.nic_number)}</div>` : ''}
                     <div class="adm-muted">${escapeHtml(u.area_name || 'No area')}${u.phone ? ` | ${escapeHtml(u.phone)}` : ''} | ${u.vehicle_count} V | ${u.house_count} H</div>
                   </div>
                 </div>

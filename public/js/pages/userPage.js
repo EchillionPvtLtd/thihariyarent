@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, initials, cleanPhoneHref, whatsappHref, nativeShare, spinnerHtml, icon, toast, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
+import { getCachedApi, escapeHtml, initials, cleanPhoneHref, whatsappHref, nativeShare, spinnerHtml, icon, toast, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
 import { state } from '../state.js';
 import { renderListingCard } from '../components/cards.js';
 
@@ -37,7 +37,7 @@ export async function renderUserProfileView(
   if (!data) {
     root.innerHTML = `<div class="${embedded ? 'fb-loading-wrap' : 'container section'}">${spinnerHtml('Loading profile...')}</div>`;
     try {
-      data = await apiRequest(`/api/users/${userId}`);
+      data = await getCachedApi(`/api/users/${userId}`, 25_000);
       if (onLoaded) onLoaded(data);
     } catch (err) {
       if (!root.isConnected) return;

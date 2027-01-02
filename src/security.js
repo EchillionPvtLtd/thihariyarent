@@ -209,8 +209,22 @@ function gzipMiddleware(req, res, next) {
   next();
 }
 
-function createTtlCache() {
+function createTtlCache({ maxEntries = 300 } = {}) {
   const store = new Map();
+  const inflight = new Map();
+
+  const prune = () => {
+    const now = Date.now();
+    for (const [k, entry] of store) {
+      if (now > entry.expiresAt) store.delete(k);
+    }
+    while (store.size > maxEntries) {
+      const oldest = store.keys().next().value;
+      if (oldest === undefined) break;
+      store.delete(oldest);
+    }
+  };
+
   return {
     get(key) {
       const entry = store.get(key);
@@ -222,6 +236,8 @@ function createTtlCache() {
       return entry.value;
     },
     set(key, value, ttlMs = 30_000) {
+      if (value === undefined) return undefined;
+      if (store.size >= maxEntries) prune();
       store.set(key, { value, expiresAt: Date.now() + ttlMs });
       return value;
     },
@@ -232,12 +248,26 @@ function createTtlCache() {
       }
       for (const k of keys) store.delete(k);
     },
+    delPrefix(prefix) {
+      for (const k of store.keys()) {
+        if (k.startsWith(prefix)) store.delete(k);
+      }
+    },
     async wrap(key, ttlMs, loader) {
       const cached = this.get(key);
       if (cached !== undefined) return cached;
-      const val = await loader();
-      this.set(key, val, ttlMs);
-      return val;
+      if (inflight.has(key)) return inflight.get(key);
+      const promise = Promise.resolve()
+        .then(loader)
+        .then((val) => {
+          if (val !== undefined) this.set(key, val, ttlMs);
+          return val;
+        })
+        .finally(() => {
+          inflight.delete(key);
+        });
+      inflight.set(key, promise);
+      return promise;
     },
   };
 }

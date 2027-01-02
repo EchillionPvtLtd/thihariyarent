@@ -70,6 +70,36 @@ export async function emailSignUpToken(email, password) {
   return { idToken, user: cred.user };
 }
 
+export async function getFirebaseSignInProviders() {
+  if (!isFirebaseConfigured()) return [];
+  try {
+    const { auth } = await loadFirebase();
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    return (auth.currentUser?.providerData || []).map((p) => p.providerId).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export async function changeFirebasePassword(email, currentPassword, newPassword) {
+  const { auth, authMod } = await loadFirebase();
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
+  const targetEmail = String(email || '').trim().toLowerCase();
+  let user = auth.currentUser;
+  if (user && user.email && user.email.toLowerCase() === targetEmail) {
+    const cred = authMod.EmailAuthProvider.credential(user.email, currentPassword);
+    await authMod.reauthenticateWithCredential(user, cred);
+  } else {
+    const out = await authMod.signInWithEmailAndPassword(auth, targetEmail, currentPassword);
+    user = out.user;
+  }
+  await authMod.updatePassword(user, newPassword);
+}
+
 export async function firebaseSignOut() {
   if (!firebasePromise) return;
   try {
@@ -108,6 +138,8 @@ export function friendlyFirebaseError(err) {
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
       return 'This sign-in method is not enabled yet. Enable Google and Email/Password in Firebase Console -> Authentication -> Sign-in method.';
+    case 'auth/requires-recent-login':
+      return 'Please enter your current password and try again.';
     case 'auth/not-configured':
       return 'Firebase authentication is not configured yet.';
     default:

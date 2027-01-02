@@ -1,4 +1,5 @@
 import { apiRequest, escapeHtml, formatPrice, formatUnit, initials, extractCoordsFromMapUrl, confirmAction, setButtonBusy, showAlert, toast, spinnerHtml, icon, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
+import { isFirebaseConfigured, getFirebaseSignInProviders, changeFirebasePassword, friendlyFirebaseError } from '../firebaseClient.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { renderHeader } from '../components/header.js';
 import { firebaseSignOut } from '../firebaseClient.js';
@@ -569,6 +570,33 @@ export async function renderDashboard(root, params) {
           </div>
         </form>
       </div>
+
+      <div class="panel-card" id="user-password-card" style="margin-top:16px;">
+        <div class="dash-panel-head">
+          <h2>Change Password</h2>
+        </div>
+        <div id="user-password-note"></div>
+        <div id="user-password-alert"></div>
+        <form id="user-password-form">
+          <div class="field">
+            <label for="u-cur-pw">Current Password *</label>
+            <input id="u-cur-pw" name="current_password" type="password" class="input" required autocomplete="current-password" placeholder="Enter current password" />
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="u-new-pw">New Password *</label>
+              <input id="u-new-pw" name="new_password" type="password" class="input" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="Minimum 8 characters" />
+            </div>
+            <div class="field">
+              <label for="u-confirm-pw">Confirm New Password *</label>
+              <input id="u-confirm-pw" name="confirm_password" type="password" class="input" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="Re-enter new password" />
+            </div>
+          </div>
+          <div class="dash-form-actions">
+            <button type="submit" class="btn btn-dark btn-lg" id="u-save-pw-btn">Update Password</button>
+          </div>
+        </form>
+      </div>
     `;
   }
 
@@ -640,6 +668,10 @@ export async function renderDashboard(root, params) {
           <div id="verify-alert"></div>
           ${renderVerifyBox(u, true)}
           ${quotaBlock()}
+          <div class="fb-about-row" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line);align-items:center;">
+            <span class="fb-about-lbl">Password &amp; Security</span>
+            <button type="button" class="btn btn-sm fb-btn-sec" id="fb-about-pw-btn">Change Password</button>
+          </div>
         </div>
       </div>
     `;
@@ -787,6 +819,13 @@ export async function renderDashboard(root, params) {
             document.getElementById('fb-about-edit-btn')?.addEventListener('click', () => {
               activeTab = 'profile';
               draw();
+            });
+            document.getElementById('fb-about-pw-btn')?.addEventListener('click', () => {
+              activeTab = 'profile';
+              draw();
+              requestAnimationFrame(() => {
+                document.getElementById('user-password-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              });
             });
           }
         },
@@ -1327,6 +1366,85 @@ export async function renderDashboard(root, params) {
         toast('Profile updated.');
       } catch (err) {
         showAlert(alertEl, err.message);
+      } finally {
+        done();
+      }
+    });
+
+    const pwForm = document.getElementById('user-password-form');
+    const pwNote = document.getElementById('user-password-note');
+    const pwAlert = document.getElementById('user-password-alert');
+    const u = state.user;
+    const isFirebaseAcct = Boolean(u.firebase_uid);
+
+    if (isFirebaseAcct && isFirebaseConfigured() && pwForm && pwNote) {
+      getFirebaseSignInProviders().then((providers) => {
+        if (!pwForm.isConnected) return;
+        const hasPassword = providers.includes('password');
+        const hasGoogle = providers.includes('google.com');
+        if (hasGoogle && !hasPassword) {
+          pwForm.style.display = 'none';
+          pwNote.innerHTML = `<div class="alert alert-info" style="margin-bottom:0;">You signed in with Google. To change your password, please manage it in your Google Account security settings.</div>`;
+        }
+      });
+    }
+
+    pwForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById('u-save-pw-btn');
+      if (saveBtn?.disabled) return;
+      const fd = new FormData(pwForm);
+      const current_password = String(fd.get('current_password') || '');
+      const new_password = String(fd.get('new_password') || '');
+      const confirm_password = String(fd.get('confirm_password') || '');
+      pwAlert.innerHTML = '';
+
+      if (!current_password) {
+        showAlert(pwAlert, 'Please enter your current password.');
+        return;
+      }
+      if (new_password.length < 8) {
+        showAlert(pwAlert, 'New password must be at least 8 characters.');
+        return;
+      }
+      if (new_password.length > 128) {
+        showAlert(pwAlert, 'Password is too long.');
+        return;
+      }
+      if (new_password !== confirm_password) {
+        showAlert(pwAlert, 'New password and confirmation do not match.');
+        return;
+      }
+
+      const ok = await confirmAction({
+        title: 'Change Password',
+        message: isFirebaseAcct
+          ? 'Update your account password now?'
+          : 'Update your password and sign out all other active devices?',
+        confirmText: 'Update Password',
+      });
+      if (!ok) return;
+
+      const done = setButtonBusy(saveBtn, 'Updating...');
+      try {
+        if (isFirebaseAcct) {
+          await changeFirebasePassword(u.email, current_password, new_password);
+        } else {
+          await apiRequest('/api/account/password', {
+            method: 'PUT',
+            body: { current_password, new_password },
+          });
+        }
+        pwForm.reset();
+        showAlert(pwAlert, 'Password updated successfully.', 'success');
+        toast('Password updated.');
+      } catch (err) {
+        const msg = isFirebaseAcct
+          ? err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential'
+            ? 'Current password is incorrect.'
+            : friendlyFirebaseError(err)
+          : err.message;
+        showAlert(pwAlert, msg);
       } finally {
         done();
       }

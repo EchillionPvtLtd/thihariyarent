@@ -1,7 +1,54 @@
-import { apiRequest, escapeHtml, spinnerHtml } from '../api.js';
+import { getCachedApi, peekApiCache, escapeHtml, spinnerHtml } from '../api.js';
 import { state, navigate } from '../state.js';
 import { renderListingCard } from '../components/cards.js';
 import { renderBannerSocial } from '../components/header.js';
+
+function filterFromCompleteCatalog(catalog, qParams) {
+  if (!Array.isArray(catalog) || catalog.length >= 200) return null;
+  const complexKeys = [
+    'q',
+    'type',
+    'province_id',
+    'district_id',
+    'area_id',
+    'transmission',
+    'fuel',
+    'bedrooms',
+    'furnished',
+    'min_price',
+    'max_price',
+  ];
+  for (const k of complexKeys) {
+    if (String(qParams.get(k) || '').trim()) return null;
+  }
+  const rawCat = String(qParams.get('category') || '').toLowerCase();
+  const featured = qParams.get('featured') === '1';
+  const sort = qParams.get('sort') || 'newest';
+  let list = catalog.filter((item) => {
+    if ((rawCat === 'vehicle' || rawCat === 'house') && item.category !== rawCat) return false;
+    if (featured && !item.is_featured) return false;
+    return true;
+  });
+  list = list.slice();
+  if (sort === 'price_asc') {
+    list.sort((a, b) => (Number(a.price) - Number(b.price)) || (Number(b.id) - Number(a.id)));
+  } else if (sort === 'price_desc') {
+    list.sort((a, b) => (Number(b.price) - Number(a.price)) || (Number(b.id) - Number(a.id)));
+  } else if (sort === 'views') {
+    list.sort((a, b) => (Number(b.views || 0) - Number(a.views || 0)) || (Number(b.id) - Number(a.id)));
+  } else {
+    list.sort((a, b) => {
+      const sa = a.status === 'active' ? 0 : 1;
+      const sb = b.status === 'active' ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      const ca = String(a.created_at || '');
+      const cb = String(b.created_at || '');
+      if (cb !== ca) return cb.localeCompare(ca);
+      return Number(b.id) - Number(a.id);
+    });
+  }
+  return list.slice(0, 60);
+}
 
 export async function renderListings(root, params) {
   const rawCat = String(params.get('category') || '').toLowerCase();
@@ -49,6 +96,22 @@ export async function renderListings(root, params) {
   const sort = params.get('sort') || 'newest';
 
   const { provinces, districts, areas } = state.locations;
+  const catLblInit = isAll ? 'listing' : isVeh ? 'vehicle listing' : 'property listing';
+  const initQs = params.toString();
+  const initUrl = initQs ? `/api/listings?${initQs}` : '/api/listings';
+  const initCachedRes = peekApiCache(initUrl);
+  const initCatalog = peekApiCache('/api/listings?limit=200')?.listings;
+  const initList =
+    initCachedRes?.listings ?? filterFromCompleteCatalog(initCatalog, params);
+  const hasInitList = Array.isArray(initList);
+  const initCountHtml = hasInitList
+    ? `<strong>${initList.length}</strong> ${catLblInit}${initList.length === 1 ? '' : 's'} found`
+    : spinnerHtml('Loading listings...', 'sm');
+  const initGridHtml = hasInitList
+    ? initList.length
+      ? initList.map(renderListingCard).join('')
+      : `<div class="empty-state" style="grid-column:1/-1"><h3>No matching listings</h3><p>Try widening your area, price range, or keyword filter.</p></div>`
+    : spinnerHtml('Loading listings...');
 
   root.innerHTML = `
     <div class="page-banner has-banner-social">
@@ -216,7 +279,7 @@ export async function renderListings(root, params) {
 
           <div class="browse-results">
             <div class="results-toolbar">
-              <div id="results-count">${spinnerHtml('Loading listings...', 'sm')}</div>
+              <div id="results-count">${initCountHtml}</div>
               <div class="results-actions">
                 <button type="button" id="filter-side-tab" class="btn btn-yellow btn-sm mobile-filter-btn" aria-label="Open filters">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3.792 2.938A49.069 49.069 0 0 1 12 2.25c2.797 0 5.54.236 8.209.688a1.857 1.857 0 0 1 1.541 1.836v1.044a3 3 0 0 1-.879 2.121l-6.182 6.182a1.5 1.5 0 0 0-.439 1.061v2.927a3 3 0 0 1-1.658 2.684l-1.757.878A.75.75 0 0 1 9.75 21v-5.818a1.5 1.5 0 0 0-.44-1.06L3.13 7.938a3 3 0 0 1-.879-2.121V4.774c0-.897.64-1.683 1.542-1.836Z" clip-rule="evenodd"/></svg>
@@ -232,7 +295,7 @@ export async function renderListings(root, params) {
                 <a href="${isAll ? '/map' : `/map?category=${escapeHtml(category)}`}" data-link class="btn btn-dark btn-sm">Map</a>
               </div>
             </div>
-            <div class="listings-grid" id="browse-results-grid">${spinnerHtml('Loading listings...')}</div>
+            <div class="listings-grid" id="browse-results-grid">${initGridHtml}</div>
           </div>
         </div>
       </div>
@@ -266,24 +329,43 @@ export async function renderListings(root, params) {
     return next;
   }
 
+  function renderResultsList(list) {
+    const catLbl = isAll ? 'listing' : isVeh ? 'vehicle listing' : 'property listing';
+    countEl.innerHTML = `<strong>${list.length}</strong> ${catLbl}${list.length === 1 ? '' : 's'} found`;
+    gridEl.style.opacity = '';
+    gridEl.innerHTML = list.length
+      ? list.map(renderListingCard).join('')
+      : `<div class="empty-state" style="grid-column:1/-1"><h3>No matching listings</h3><p>Try widening your area, price range, or keyword filter.</p></div>`;
+  }
+
   async function runFilter({ updateUrl = true } = {}) {
     const seq = ++reqSeq;
     const next = collectParams();
     const qs = next.toString();
+    const url = qs ? `/api/listings?${qs}` : '/api/listings';
     if (updateUrl) {
       history.replaceState({}, '', qs ? `/listings?${qs}` : '/listings');
     }
+
+    const cachedRes = peekApiCache(url);
+    const derived =
+      cachedRes?.listings ?? filterFromCompleteCatalog(peekApiCache('/api/listings?limit=200')?.listings, next);
+    if (Array.isArray(derived)) {
+      renderResultsList(derived);
+      return;
+    }
+
+    if (gridEl.querySelector('.card')) {
+      gridEl.style.transition = 'opacity 0.12s';
+      gridEl.style.opacity = '0.55';
+    }
     try {
-      const res = await apiRequest(qs ? `/api/listings?${qs}` : '/api/listings');
+      const res = await getCachedApi(url, 25_000);
       if (seq !== reqSeq) return; // ignore stale response
-      const list = res.listings || [];
-      const catLbl = isAll ? 'listing' : isVeh ? 'vehicle listing' : 'property listing';
-      countEl.innerHTML = `<strong>${list.length}</strong> ${catLbl}${list.length === 1 ? '' : 's'} found`;
-      gridEl.innerHTML = list.length
-        ? list.map(renderListingCard).join('')
-        : `<div class="empty-state" style="grid-column:1/-1"><h3>No matching listings</h3><p>Try widening your area, price range, or keyword filter.</p></div>`;
+      renderResultsList(res.listings || []);
     } catch (err) {
       if (seq !== reqSeq) return;
+      gridEl.style.opacity = '';
       gridEl.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
     }
   }
@@ -385,5 +467,7 @@ export async function renderListings(root, params) {
   document.getElementById('filter-done-btn')?.addEventListener('click', closeFilter);
   filterBackdrop?.addEventListener('click', closeFilter);
 
-  await runFilter({ updateUrl: false });
+  if (!hasInitList) {
+    await runFilter({ updateUrl: false });
+  }
 }

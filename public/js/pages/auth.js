@@ -1,6 +1,18 @@
 import { apiRequest, escapeHtml, extractCoordsFromMapUrl, openModal, setButtonBusy, showAlert, toast, USER_MAX_PHOTO_MB, USER_MAX_PHOTO_BYTES } from '../api.js';
 import { state, navigate, refreshBootstrap } from '../state.js';
 import { renderHeader } from '../components/header.js';
+
+function getSiteWhatsAppInfo(nicValue = '', emailValue = '') {
+  const display = String(state.settings?.contact_phone || '+94 77 412 8900').trim() || '+94 77 412 8900';
+  let digits = display.replace(/[^0-9]/g, '');
+  if (digits.startsWith('0') && digits.length === 10) digits = '94' + digits.slice(1);
+  const parts = ['Hi Thihariya Rent, I would like to verify my account.'];
+  if (nicValue) parts.push(`NIC Number: ${nicValue}`);
+  if (emailValue) parts.push(`Email: ${emailValue}`);
+  parts.push('I am attaching the front and back photos of my NIC.');
+  const href = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(parts.join('\n'))}` : '';
+  return { display, href };
+}
 import {
   googleSignInToken,
   emailSignInToken,
@@ -53,8 +65,9 @@ async function fetchApprovalStatus(email) {
   }
 }
 
-function renderApprovalStateCard(root, status, email) {
+function renderApprovalStateCard(root, status, email, nicNumber = '') {
   const isDenied = status === 'denied';
+  const waInfo = getSiteWhatsAppInfo(nicNumber, email);
   root.innerHTML = `
     <div class="container">
       <div class="auth-wrap" id="reg-approval-card" style="max-width:520px;text-align:center;">
@@ -69,6 +82,15 @@ function renderApprovalStateCard(root, status, email) {
               : `Your account${email ? ` (${escapeHtml(email)})` : ''} has been submitted and is waiting for admin approval.`
           }
         </p>
+        ${
+          !isDenied
+            ? `<div class="help-guide-tip" style="text-align:left;margin:0 0 18px;font-size:13.5px;line-height:1.5;">
+                <strong>NIC Verification Required:</strong> Please send your NIC number${nicNumber ? ` (<code>${escapeHtml(nicNumber)}</code>)` : ''} together with clear <strong>front and back photos of your NIC</strong> to our WhatsApp number
+                ${waInfo.href ? `<a href="${escapeHtml(waInfo.href)}" target="_blank" rel="noopener" style="font-weight:700;text-decoration:underline;color:var(--ink);">${escapeHtml(waInfo.display)}</a>` : `<strong>${escapeHtml(waInfo.display)}</strong>`}.
+                Admin will approve your account only after verifying your NIC.
+              </div>`
+            : ''
+        }
         <p style="font-size:13.5px;color:var(--muted);margin:0 0 22px;">
           ${
             isDenied
@@ -81,7 +103,8 @@ function renderApprovalStateCard(root, status, email) {
             isDenied
               ? `<button type="button" id="approval-back-login" class="btn btn-yellow">Back to Sign In</button>
                  <a href="/contact" data-link class="btn btn-outline">Contact Support</a>`
-              : `<button type="button" id="approval-check-btn" class="btn btn-yellow">Check Status</button>
+              : `${waInfo.href ? `<a href="${escapeHtml(waInfo.href)}" target="_blank" rel="noopener" class="btn btn-dark">Send NIC on WhatsApp</a>` : ''}
+                 <button type="button" id="approval-check-btn" class="btn btn-yellow">Check Status</button>
                  <button type="button" id="approval-back-home" class="btn btn-outline">Back Home</button>`
           }
         </div>
@@ -434,6 +457,23 @@ export function renderRegister(root) {
           </div>
 
           <div class="field">
+            <div class="latlng-head">
+              <label for="r-nic" class="latlng-title" style="margin:0;">NIC Number <span class="req-star">*</span></label>
+              <button type="button" class="help-link-btn" id="nic-help-btn">How to verify?</button>
+            </div>
+            <input id="r-nic" name="nic_number" type="text" class="input" required maxlength="12" placeholder="e.g. 991234567V or 200012345678" style="text-transform:uppercase;" />
+            <span class="field-error" data-err="nic_number"></span>
+            ${(() => {
+              const wa = getSiteWhatsAppInfo();
+              return `<div class="field-hint">Send your NIC number together with clear <strong>front &amp; back photos</strong> of your NIC on WhatsApp to ${
+                wa.href
+                  ? `<a href="${escapeHtml(wa.href)}" target="_blank" rel="noopener" style="font-weight:700;text-decoration:underline;color:var(--ink);">${escapeHtml(wa.display)}</a>`
+                  : `<strong>${escapeHtml(wa.display)}</strong>`
+              } for verification. Admin will approve your account only after verifying your NIC.</div>`;
+            })()}
+          </div>
+
+          <div class="field">
             <label class="checkbox-row">
               <input type="checkbox" name="is_shop" value="1" />
               List my account as a local Rental Business
@@ -545,6 +585,30 @@ export function renderRegister(root) {
     });
   });
 
+  document.getElementById('nic-help-btn')?.addEventListener('click', () => {
+    const currentNic = String(document.getElementById('r-nic')?.value || '').replace(/\s+/g, '').toUpperCase();
+    const currentEmail = String(document.getElementById('r-email')?.value || '').trim();
+    const wa = getSiteWhatsAppInfo(currentNic, currentEmail);
+    openModal({
+      title: 'How NIC Verification Works',
+      maxWidth: 480,
+      bodyHtml: `
+        <div class="help-guide">
+          <p class="help-guide-intro">We verify every rental owner using a valid <strong>Sri Lankan NIC</strong> to keep Thihariya Rent safe and trustworthy.</p>
+          <ol>
+            <li>Enter your <strong>NIC number</strong> in the form (old format like <code>991234567V</code> or new 12-digit format like <code>200012345678</code>).</li>
+            <li>Submit your registration form below.</li>
+            <li>Send your <strong>NIC number</strong> plus clear photos of the <strong>front and back of your NIC</strong> via WhatsApp to <strong>${escapeHtml(wa.display)}</strong>.</li>
+            <li>Once the admin confirms your NIC details, your account will be approved and ready to post listings.</li>
+          </ol>
+          <p class="help-guide-tip">Your NIC number is kept strictly private and is only visible to the administrator for account approval.</p>
+          ${wa.href ? `<a href="${escapeHtml(wa.href)}" target="_blank" rel="noopener" class="btn btn-dark btn-block" style="margin-top:12px;">Open WhatsApp (${escapeHtml(wa.display)})</a>` : ''}
+        </div>
+      `,
+      footerHtml: `<button type="button" class="btn btn-yellow" data-modal-close>Got It</button>`,
+    });
+  });
+
   document.getElementById('latlng-help-btn')?.addEventListener('click', () => {
     openModal({
       title: 'How to Get Latitude & Longitude',
@@ -606,7 +670,7 @@ export function renderRegister(root) {
   });
 
   const form = document.getElementById('register-form');
-  ['name', 'email', 'phone', 'password', 'area_id', 'shop_name', 'google_map_url', 'lat', 'lng'].forEach((fname) => {
+  ['name', 'email', 'phone', 'password', 'area_id', 'shop_name', 'nic_number', 'google_map_url', 'lat', 'lng'].forEach((fname) => {
     const el = form.querySelector(`[name="${fname}"]`);
     if (!el) return;
     el.addEventListener('input', () => setFieldErr(fname, ''));
@@ -625,6 +689,8 @@ export function renderRegister(root) {
     const pass = String(fd.get('password') || '');
     const areaId = String(fd.get('area_id') || '').trim();
     const shopName = String(fd.get('shop_name') || '').trim();
+    const nicNumber = String(fd.get('nic_number') || '').replace(/\s+/g, '').toUpperCase();
+    fd.set('nic_number', nicNumber);
     const gmap = String(fd.get('google_map_url') || '').trim();
     const latRaw = String(fd.get('lat') || '').trim();
     const lngRaw = String(fd.get('lng') || '').trim();
@@ -639,6 +705,7 @@ export function renderRegister(root) {
       password: !pending && pass.length < 6 ? 'Password must be at least 6 characters.' : '',
       area_id: !areaId ? 'Please select your area.' : '',
       shop_name: shopName.length < 2 ? (isHouse ? 'Property / owner name is required.' : 'Rental / business name is required.') : '',
+      nic_number: !/^(\d{9}[VX]|\d{12})$/.test(nicNumber) ? 'Enter a valid NIC number (e.g. 991234567V or 200012345678).' : '',
       google_map_url: !/^https?:\/\/.+/i.test(gmap) ? 'Please paste a valid Google Map link (starting with http:// or https://).' : '',
       lat: !latRaw || !Number.isFinite(latNum) || latNum < -90 || latNum > 90 ? 'Valid latitude is required (e.g. 7.126500).' : '',
       lng: !lngRaw || !Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180 ? 'Valid longitude is required (e.g. 80.070600).' : '',
@@ -694,7 +761,7 @@ export function renderRegister(root) {
       if (res.pendingApproval) {
         savePendingSignup(email);
         toast('Account submitted for admin approval.');
-        renderApprovalStateCard(root, 'pending', email);
+        renderApprovalStateCard(root, 'pending', email, nicNumber);
         return;
       }
       await refreshBootstrap();

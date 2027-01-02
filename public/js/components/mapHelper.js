@@ -11,11 +11,20 @@ export function shortPriceLabel(price) {
   return String(Math.round(n));
 }
 
-export function renderPinSvg(category, width = 44, height = 60) {
+export function renderPinSvg(category, width = 38, height = 48) {
   const isVehicle = category === 'vehicle';
-  const src = isVehicle ? '/images/pin-vehicle.png?v=1' : '/images/pin-house.png?v=1';
-  const alt = isVehicle ? 'Vehicle pin' : 'Property pin';
-  return `<img class="pin-img" src="${src}" width="${width}" height="${height}" alt="${alt}" draggable="false" />`;
+  const fill = isVehicle ? '#e52424' : '#111111';
+  const sheen = isVehicle ? '#ff8a8a' : '#525252';
+  const ring = isVehicle ? '#fecaca' : '#e5e5e5';
+  const textFill = isVehicle ? '#e52424' : '#111111';
+  const letter = isVehicle ? 'V' : 'H';
+  return `<svg class="pin-svg" viewBox="0 0 38 48" width="${width}" height="${height}" aria-hidden="true">
+    <path d="M19 2C10.16 2 3 9.16 3 18c0 10.95 14.08 26.2 15.46 27.68a.74.74 0 0 0 1.08 0C20.92 44.2 35 28.95 35 18 35 9.16 27.84 2 19 2Z" fill="${fill}" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round" />
+    <path d="M7.6 14.6C9.2 9.4 13.7 5.7 19 5.7c3.6 0 6.8 1.5 9.1 4.1" fill="none" stroke="${sheen}" stroke-width="1.6" stroke-linecap="round" opacity="0.55" />
+    <circle cx="19" cy="17.8" r="10.8" fill="#fffdf8" />
+    <circle cx="19" cy="17.8" r="9.6" fill="none" stroke="${ring}" stroke-width="1.1" />
+    <text x="19" y="18.2" text-anchor="middle" dominant-baseline="central" fill="${textFill}" font-family="Plus Jakarta Sans, Inter, sans-serif" font-size="14" font-weight="900">${letter}</text>
+  </svg>`;
 }
 
 export function createPinIcon(category, count = 1) {
@@ -27,14 +36,15 @@ export function createPinIcon(category, count = 1) {
     html: `
       <div class="drop-pin ${cls}${showCount ? ' has-count' : ''}">
         ${showCount ? `<span class="drop-pin-count" aria-label="${Number(count)} vehicles">${Number(count)}</span>` : ''}
+        <span class="drop-pin-waves" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="drop-pin-anchor" aria-hidden="true"></span>
         <span class="drop-pin-shadow" aria-hidden="true"></span>
-        ${renderPinSvg(category, 44, 60)}
+        ${renderPinSvg(category, 38, 48)}
       </div>
     `,
-    iconSize: [44, 60],
-    iconAnchor: [22, 59],
-    popupAnchor: [0, showCount ? -64 : -56],
+    iconSize: [38, 48],
+    iconAnchor: [19, 47],
+    popupAnchor: [0, showCount ? -52 : -44],
   });
 }
 

@@ -377,11 +377,38 @@ async function safeUser(u) {
 // PUBLIC BOOTSTRAP, LOCATIONS, BANNERS
 // =========================================================
 
+function computeUserLimits(settings, user) {
+  const toNonNegInt = (v, fallback) => {
+    if (v === undefined || v === null || v === '') return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+  };
+  const globalVehicles = toNonNegInt(settings?.max_vehicles_per_user, 3);
+  const globalHouses = toNonNegInt(settings?.max_houses_per_user, 1);
+  const maxImages = toNonNegInt(settings?.max_images_per_listing, 4);
+  const isAdmin = user && user.role === 'admin';
+  return {
+    maxVehicles: isAdmin
+      ? 999
+      : user && user.max_vehicles_override !== null && user.max_vehicles_override !== undefined
+      ? Number(user.max_vehicles_override)
+      : globalVehicles,
+    maxHouses: isAdmin
+      ? 999
+      : user && user.max_houses_override !== null && user.max_houses_override !== undefined
+      ? Number(user.max_houses_override)
+      : globalHouses,
+    maxImages: isAdmin ? Math.max(maxImages, 10) : maxImages,
+    globalMaxVehicles: globalVehicles,
+    globalMaxHouses: globalHouses,
+    globalMaxImages: maxImages,
+  };
+}
+
 app.get('/api/bootstrap', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const [settings, limits, usage, user, locations, stats] = await Promise.all([
+  const [settings, usage, user, locations, stats] = await Promise.all([
     hotCache.wrap('settings', 30_000, () => getSettings(db)),
-    getUserLimits(db, req.user),
     req.user ? getUserUsage(req.user.id) : Promise.resolve(null),
     safeUser(req.user),
     hotCache.wrap('locations', 60_000, () => getLocationsTree()),
@@ -390,7 +417,7 @@ app.get('/api/bootstrap', asyncHandler(async (req, res) => {
   res.json({
     settings,
     user,
-    limits,
+    limits: computeUserLimits(settings, req.user),
     usage,
     locations,
     stats,
@@ -465,6 +492,7 @@ async function validateRegistrationFields(body, emailOverride = '') {
   const rawAccountType = String(body.account_type || '').trim().toLowerCase();
   const googleMapUrl = sanitizeHttpUrl(body.google_map_url);
   const { lat: userLat, lng: userLng } = parseLatLngFields(body.lat, body.lng, googleMapUrl);
+  const nicNumber = String(body.nic_number || '').replace(/\s+/g, '').toUpperCase();
 
   if (rawAccountType !== 'vehicle' && rawAccountType !== 'house') {
     return { error: 'Please choose whether this account is for Vehicles or Properties.' };
@@ -472,6 +500,9 @@ async function validateRegistrationFields(body, emailOverride = '') {
   if (name.length < 2) return { error: 'Please enter your full name.' };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Please enter a valid email address.' };
   if (phone.length < 7) return { error: 'Please enter a valid phone number.' };
+  if (!/^(\d{9}[VX]|\d{12})$/.test(nicNumber)) {
+    return { error: 'Please enter a valid NIC number (e.g. 991234567V or 200012345678).' };
+  }
   if (!areaId) return { error: 'Please select your area.' };
   if (shopName.length < 2) {
     return {
@@ -502,6 +533,7 @@ async function validateRegistrationFields(body, emailOverride = '') {
     googleMapUrl,
     userLat,
     userLng,
+    nicNumber,
   };
 }
 
@@ -595,9 +627,9 @@ app.post('/api/auth/firebase', authRegisterLimiter, (req, res) => {
       const insertRes = await db.run(
         `INSERT INTO users
           (name, email, password_hash, role, phone, whatsapp, shop_name, is_shop, is_featured_shop,
-           account_type, approval_status, firebase_uid, avatar_url, bio, area_id,
+           account_type, approval_status, firebase_uid, avatar_url, bio, nic_number, area_id,
            google_map_url, lat, lng, status)
-         VALUES (?, ?, ?, 'user', ?, ?, ?, ?, 0, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, 'active')`,
+         VALUES (?, ?, ?, 'user', ?, ?, ?, ?, 0, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
         v.name,
         v.email,
         dummyPass,
@@ -609,6 +641,7 @@ app.post('/api/auth/firebase', authRegisterLimiter, (req, res) => {
         decoded.uid,
         avatarUrl,
         v.bio,
+        v.nicNumber,
         v.validAreaId,
         v.googleMapUrl,
         v.userLat,
@@ -623,7 +656,7 @@ app.post('/api/auth/firebase', authRegisterLimiter, (req, res) => {
         v.email,
         v.phone,
         'New Account Approval',
-        `New ${v.rawAccountType} account registration from ${label} (Account #${userId}, ${v.email}) via Firebase. Approve or deny in Users & Rentals.`
+        `New ${v.rawAccountType} account registration from ${label} (Account #${userId}, ${v.email}, NIC: ${v.nicNumber}) via Firebase. Verify NIC front/back photos on WhatsApp before approving in Users & Rentals.`
       );
 
       res.status(201).json({
@@ -662,9 +695,9 @@ app.post('/api/auth/register', authRegisterLimiter, (req, res) => {
       const result = await db.run(
         `INSERT INTO users
           (name, email, password_hash, role, phone, whatsapp, shop_name, is_shop, is_featured_shop,
-           account_type, approval_status, firebase_uid, avatar_url, bio, area_id,
+           account_type, approval_status, firebase_uid, avatar_url, bio, nic_number, area_id,
            google_map_url, lat, lng, status)
-         VALUES (?, ?, ?, 'user', ?, ?, ?, ?, 0, ?, 'pending', '', ?, ?, ?, ?, ?, ?, 'active')`,
+         VALUES (?, ?, ?, 'user', ?, ?, ?, ?, 0, ?, 'pending', '', ?, ?, ?, ?, ?, ?, ?, 'active')`,
         v.name,
         v.email,
         hashPassword(password),
@@ -675,6 +708,7 @@ app.post('/api/auth/register', authRegisterLimiter, (req, res) => {
         v.rawAccountType,
         avatarUrl,
         v.bio,
+        v.nicNumber,
         v.validAreaId,
         v.googleMapUrl,
         v.userLat,
@@ -689,7 +723,7 @@ app.post('/api/auth/register', authRegisterLimiter, (req, res) => {
         v.email,
         v.phone,
         'New Account Approval',
-        `New ${v.rawAccountType} account registration from ${label} (Account #${userId}, ${v.email}). Approve or deny in Users & Rentals.`
+        `New ${v.rawAccountType} account registration from ${label} (Account #${userId}, ${v.email}, NIC: ${v.nicNumber}). Verify NIC front/back photos on WhatsApp before approving in Users & Rentals.`
       );
 
       res.status(201).json({
@@ -854,6 +888,7 @@ app.put('/api/profile', requireAuth, uploadMutationLimiter, (req, res) => {
         );
       }
 
+      invalidatePublicCache();
       const updated = await db.get(
         'SELECT u.*, a.name AS area_name FROM users u LEFT JOIN areas a ON a.id = u.area_id WHERE u.id = ?',
         req.user.id
@@ -913,6 +948,40 @@ app.post('/api/account/request-verification', requireAuth, contactLimiter, async
   });
 }));
 
+app.put('/api/account/password', requireAuth, loginIpLimiter, asyncHandler(async (req, res) => {
+  const currentPassword = String(req.body.current_password || '');
+  const newPassword = String(req.body.new_password || '');
+  if (!currentPassword) {
+    return res.status(400).json({ error: 'Please enter your current password.' });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  }
+  if (newPassword.length > 128) {
+    return res.status(400).json({ error: 'Password is too long.' });
+  }
+
+  const row = await db.get('SELECT id, password_hash, firebase_uid FROM users WHERE id = ?', req.user.id);
+  if (!row) return res.status(404).json({ error: 'Account not found.' });
+  if (row.firebase_uid) {
+    return res.status(400).json({ error: 'Please update your password using Firebase sign-in settings.' });
+  }
+  if (!verifyPassword(currentPassword, row.password_hash)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+
+  const { parseCookies, SESSION_COOKIE } = require('./auth');
+  const currentToken = parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
+  await db.batch([
+    { sql: 'UPDATE users SET password_hash = ? WHERE id = ?', args: [hashPassword(newPassword), req.user.id] },
+    currentToken
+      ? { sql: 'DELETE FROM sessions WHERE user_id = ? AND token != ?', args: [req.user.id, currentToken] }
+      : { sql: 'DELETE FROM sessions WHERE user_id = ?', args: [req.user.id] },
+  ]);
+
+  res.json({ ok: true, message: 'Password updated successfully.' });
+}));
+
 app.delete('/api/account/request-verification', requireAuth, asyncHandler(async (req, res) => {
   const email = String(req.user.email || '').trim();
   const result = await db.run(
@@ -939,40 +1008,44 @@ app.get('/api/shops', asyncHandler(async (req, res) => {
     req.query.account_type === 'vehicle' || req.query.account_type === 'house'
       ? req.query.account_type
       : '';
-  const typeParams = [];
-  let typeClause = '';
-  if (accountTypeFilter) {
-    typeClause = `AND (u.account_type = ? OR (u.account_type = 'both' AND EXISTS (SELECT 1 FROM listings l2 WHERE l2.user_id = u.id AND l2.status = 'active' AND l2.category = ?)))`;
-    typeParams.push(accountTypeFilter, accountTypeFilter);
-  }
-  const sql = `
-    SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.bio,
-           u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.area_id, u.created_at,
-           a.name AS area_name, d.name AS district_name,
-           (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status = 'active') AS listing_count,
-           (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status = 'active' AND l.category = 'vehicle') AS vehicle_count,
-           (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status = 'active' AND l.category = 'house') AS house_count
-    FROM users u
-    LEFT JOIN areas a ON a.id = u.area_id
-    LEFT JOIN districts d ON d.id = a.district_id
-    WHERE u.status = 'active' AND u.approval_status = 'approved'
-      ${typeClause}
-      AND ${
-        featuredOnly
-          ? 'u.is_featured_shop = 1'
-          : "(u.is_shop = 1 OR u.is_featured_shop = 1 OR EXISTS (SELECT 1 FROM listings l WHERE l.user_id = u.id AND l.status = 'active'))"
-      }
-    ORDER BY u.is_featured_shop DESC, listing_count DESC, u.id ASC
-  `;
-  const rows = (await db.all(sql, ...typeParams)).map((r) => {
-    const o = Object.assign({}, r);
-    o.is_shop = Boolean(o.is_shop);
-    o.is_featured_shop = Boolean(o.is_featured_shop);
-    o.is_verified = Boolean(o.is_verified);
-    o.account_type = ['vehicle', 'house', 'both'].includes(o.account_type) ? o.account_type : 'both';
-    return o;
+  const cacheKey = `shops:${featuredOnly ? '1' : '0'}:${accountTypeFilter}`;
+  const payload = await hotCache.wrap(cacheKey, 20_000, async () => {
+    const typeParams = [];
+    let typeClause = '';
+    if (accountTypeFilter) {
+      typeClause = `AND (u.account_type = ? OR (u.account_type = 'both' AND EXISTS (SELECT 1 FROM listings l2 WHERE l2.user_id = u.id AND l2.status = 'active' AND l2.category = ?)))`;
+      typeParams.push(accountTypeFilter, accountTypeFilter);
+    }
+    const sql = `
+      SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.bio,
+             u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.area_id, u.created_at,
+             a.name AS area_name, d.name AS district_name,
+             (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status = 'active') AS listing_count,
+             (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status = 'active' AND l.category = 'vehicle') AS vehicle_count,
+             (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.status = 'active' AND l.category = 'house') AS house_count
+      FROM users u
+      LEFT JOIN areas a ON a.id = u.area_id
+      LEFT JOIN districts d ON d.id = a.district_id
+      WHERE u.status = 'active' AND u.approval_status = 'approved'
+        ${typeClause}
+        AND ${
+          featuredOnly
+            ? 'u.is_featured_shop = 1'
+            : "(u.is_shop = 1 OR u.is_featured_shop = 1 OR EXISTS (SELECT 1 FROM listings l WHERE l.user_id = u.id AND l.status = 'active'))"
+        }
+      ORDER BY u.is_featured_shop DESC, listing_count DESC, u.id ASC
+    `;
+    const rows = (await db.all(sql, ...typeParams)).map((r) => {
+      const o = Object.assign({}, r);
+      o.is_shop = Boolean(o.is_shop);
+      o.is_featured_shop = Boolean(o.is_featured_shop);
+      o.is_verified = Boolean(o.is_verified);
+      o.account_type = ['vehicle', 'house', 'both'].includes(o.account_type) ? o.account_type : 'both';
+      return o;
+    });
+    return { shops: rows };
   });
-  res.json({ shops: rows });
+  res.json(payload);
 }));
 
 app.get('/api/users/:id', asyncHandler(async (req, res) => {
@@ -980,42 +1053,46 @@ app.get('/api/users/:id', asyncHandler(async (req, res) => {
   if (!Number.isInteger(userId)) {
     return res.status(400).json({ error: 'Invalid user ID.' });
   }
-  const row = await db.get(
-    `SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.cover_url, u.bio,
-            u.google_map_url, u.lat, u.lng,
-            u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.area_id, u.created_at,
-            a.name AS area_name, d.name AS district_name, p.name AS province_name
-     FROM users u
-     LEFT JOIN areas a ON a.id = u.area_id
-     LEFT JOIN districts d ON d.id = a.district_id
-     LEFT JOIN provinces p ON p.id = d.province_id
-     WHERE u.id = ? AND u.status = 'active' AND u.approval_status = 'approved'`,
-    userId
-  );
-  if (!row) return res.status(404).json({ error: 'User not found.' });
+  const payload = await hotCache.wrap(`user:${userId}`, 20_000, async () => {
+    const row = await db.get(
+      `SELECT u.id, u.name, u.shop_name, u.phone, u.whatsapp, u.avatar_url, u.cover_url, u.bio,
+              u.google_map_url, u.lat, u.lng,
+              u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.area_id, u.created_at,
+              a.name AS area_name, d.name AS district_name, p.name AS province_name
+       FROM users u
+       LEFT JOIN areas a ON a.id = u.area_id
+       LEFT JOIN districts d ON d.id = a.district_id
+       LEFT JOIN provinces p ON p.id = d.province_id
+       WHERE u.id = ? AND u.status = 'active' AND u.approval_status = 'approved'`,
+      userId
+    );
+    if (!row) return undefined;
 
-  const listingsRows = await db.all(
-    `SELECT l.*,
-            a.name AS area_name, d.name AS district_name, p.name AS province_name,
-            u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
-            u.is_shop AS owner_is_shop, u.is_featured_shop AS owner_is_featured_shop, u.is_verified AS owner_is_verified
-     FROM listings l
-     JOIN users u ON u.id = l.user_id
-     LEFT JOIN areas a ON a.id = l.area_id
-     LEFT JOIN districts d ON d.id = l.district_id
-     LEFT JOIN provinces p ON p.id = d.province_id
-     WHERE l.user_id = ? AND l.status IN ('active', 'rented')
-     ORDER BY l.created_at DESC, l.id DESC`,
-    userId
-  );
+    const listingsRows = await db.all(
+      `SELECT l.*,
+              a.name AS area_name, d.name AS district_name, p.name AS province_name,
+              u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
+              u.is_shop AS owner_is_shop, u.is_featured_shop AS owner_is_featured_shop, u.is_verified AS owner_is_verified
+       FROM listings l
+       JOIN users u ON u.id = l.user_id
+       LEFT JOIN areas a ON a.id = l.area_id
+       LEFT JOIN districts d ON d.id = l.district_id
+       LEFT JOIN provinces p ON p.id = d.province_id
+       WHERE l.user_id = ? AND l.status IN ('active', 'rented')
+       ORDER BY l.created_at DESC, l.id DESC`,
+      userId
+    );
 
-  const user = Object.assign({}, row);
-  user.is_shop = Boolean(user.is_shop);
-  user.is_featured_shop = Boolean(user.is_featured_shop);
-  user.is_verified = Boolean(user.is_verified);
-  user.account_type = ['vehicle', 'house', 'both'].includes(user.account_type) ? user.account_type : 'both';
+    const user = Object.assign({}, row);
+    user.is_shop = Boolean(user.is_shop);
+    user.is_featured_shop = Boolean(user.is_featured_shop);
+    user.is_verified = Boolean(user.is_verified);
+    user.account_type = ['vehicle', 'house', 'both'].includes(user.account_type) ? user.account_type : 'both';
 
-  res.json({ user, listings: await hydrateListings(listingsRows) });
+    return { user, listings: await hydrateListings(listingsRows) };
+  });
+  if (!payload) return res.status(404).json({ error: 'User not found.' });
+  res.json(payload);
 }));
 
 // =========================================================
@@ -1139,67 +1216,76 @@ app.get('/api/listings', asyncHandler(async (req, res) => {
 
   const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : NaN;
   const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 200) : 60;
-  const rows = await db.all(
-    `SELECT l.*,
-            a.name AS area_name, d.name AS district_name, p.name AS province_name,
-            u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
-            u.is_shop AS owner_is_shop, u.is_featured_shop AS owner_is_featured_shop, u.is_verified AS owner_is_verified
-     FROM listings l
-     JOIN users u ON u.id = l.user_id
-     LEFT JOIN areas a ON a.id = l.area_id
-     LEFT JOIN districts d ON d.id = l.district_id
-     LEFT JOIN provinces p ON p.id = l.province_id
-     ${clause}
-     ${orderBy}
-     LIMIT ?`,
-    ...params,
-    limit
-  );
+  const cacheKey = `listings:${JSON.stringify([clause, params, orderBy, limit])}`;
+  const payload = await hotCache.wrap(cacheKey, 20_000, async () => {
+    const rows = await db.all(
+      `SELECT l.*,
+              a.name AS area_name, d.name AS district_name, p.name AS province_name,
+              u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
+              u.is_shop AS owner_is_shop, u.is_featured_shop AS owner_is_featured_shop, u.is_verified AS owner_is_verified
+       FROM listings l
+       JOIN users u ON u.id = l.user_id
+       LEFT JOIN areas a ON a.id = l.area_id
+       LEFT JOIN districts d ON d.id = l.district_id
+       LEFT JOIN provinces p ON p.id = l.province_id
+       ${clause}
+       ${orderBy}
+       LIMIT ?`,
+      ...params,
+      limit
+    );
+    return { listings: await hydrateListings(rows) };
+  });
 
-  res.json({ listings: await hydrateListings(rows) });
+  res.json(payload);
 }));
 
 app.get('/api/listings/map', asyncHandler(async (req, res) => {
   const { clause, params } = buildListingFilterSQL(req.query, { publicOnly: true });
-  const rows = await db.all(
-    `SELECT l.id, l.user_id, l.category, l.title, l.price, l.price_unit, l.status, l.is_featured,
-            l.lat, l.lng, l.address_line, l.details_json, l.area_id,
-            a.name AS area_name, d.name AS district_name,
-            u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
-            u.is_verified AS owner_is_verified
-     FROM listings l
-     JOIN users u ON u.id = l.user_id
-     LEFT JOIN areas a ON a.id = l.area_id
-     LEFT JOIN districts d ON d.id = l.district_id
-     ${clause}
-     ORDER BY l.is_featured DESC, l.id DESC`,
-    ...params
-  );
+  const cacheKey = `map:${JSON.stringify([clause, params])}`;
+  const payload = await hotCache.wrap(cacheKey, 20_000, async () => {
+    const rows = await db.all(
+      `SELECT l.id, l.user_id, l.category, l.title, l.price, l.price_unit, l.status, l.is_featured,
+              l.lat, l.lng, l.address_line, l.details_json, l.area_id,
+              a.name AS area_name, d.name AS district_name,
+              u.name AS owner_name, u.shop_name AS owner_shop_name, u.avatar_url AS owner_avatar,
+              u.is_verified AS owner_is_verified
+       FROM listings l
+       JOIN users u ON u.id = l.user_id
+       LEFT JOIN areas a ON a.id = l.area_id
+       LEFT JOIN districts d ON d.id = l.district_id
+       ${clause}
+       ORDER BY l.is_featured DESC, l.id DESC`,
+      ...params
+    );
 
-  const hydrated = (await hydrateListings(rows)).map((l) => ({
-    id: l.id,
-    user_id: l.user_id,
-    category: l.category,
-    title: l.title,
-    price: l.price,
-    price_unit: l.price_unit,
-    status: l.status,
-    is_featured: l.is_featured,
-    lat: l.lat,
-    lng: l.lng,
-    address_line: l.address_line,
-    area_id: l.area_id,
-    area_name: l.area_name,
-    district_name: l.district_name,
-    owner_name: l.owner_name,
-    owner_shop_name: l.owner_shop_name,
-    owner_avatar: l.owner_avatar || '',
-    owner_is_verified: Boolean(l.owner_is_verified),
-    thumbnail: l.thumbnail,
-    sub_type: l.category === 'vehicle' ? l.details.vehicleType : l.details.propertyType,
-  }));
+    const hydrated = (await hydrateListings(rows)).map((l) => ({
+      id: l.id,
+      user_id: l.user_id,
+      category: l.category,
+      title: l.title,
+      price: l.price,
+      price_unit: l.price_unit,
+      status: l.status,
+      is_featured: l.is_featured,
+      lat: l.lat,
+      lng: l.lng,
+      address_line: l.address_line,
+      area_id: l.area_id,
+      area_name: l.area_name,
+      district_name: l.district_name,
+      owner_name: l.owner_name,
+      owner_shop_name: l.owner_shop_name,
+      owner_avatar: l.owner_avatar || '',
+      owner_is_verified: Boolean(l.owner_is_verified),
+      thumbnail: l.thumbnail,
+      sub_type: l.category === 'vehicle' ? l.details.vehicleType : l.details.propertyType,
+    }));
 
-  res.json({ pins: hydrated });
+    return { pins: hydrated };
+  });
+
+  res.json(payload);
 }));
 
 app.get('/api/listings/:id', asyncHandler(async (req, res) => {
@@ -1449,7 +1535,7 @@ app.post('/api/listings', requireAuth, uploadMutationLimiter, asyncHandler(async
           listingId
         );
 
-        invalidatePublicCache('stats', 'sitemap');
+        invalidatePublicCache();
         res.status(201).json({
           listing: (await hydrateListings([created]))[0],
           usage: await getUserUsage(req.user.id),
@@ -1624,7 +1710,7 @@ app.put('/api/listings/:id', requireAuth, uploadMutationLimiter, asyncHandler(as
         id
       );
 
-      invalidatePublicCache('stats', 'sitemap');
+      invalidatePublicCache();
       res.json({ listing: (await hydrateListings([updated]))[0] });
     } catch (e) {
       for (const u of uploadedUrls) await deleteByUrl(u);
@@ -1650,7 +1736,7 @@ app.delete('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
     { sql: 'DELETE FROM listings WHERE id = ?', args: [id] },
   ]);
   for (const img of imgs) await deleteByUrl(img.image_url);
-  invalidatePublicCache('stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ ok: true });
 }));
 
@@ -1907,6 +1993,12 @@ app.put('/api/admin/settings', requireAdmin, asyncHandler(async (req, res) => {
     'site_tagline',
     'hero_title',
     'hero_subtitle',
+    'hero_text_line1',
+    'hero_text_line2',
+    'hero_text_line3',
+    'hero_show_overlay_text',
+    'hero_mobile_text_theme',
+    'hero_desktop_text_theme',
     'max_vehicles_per_user',
     'max_houses_per_user',
     'max_images_per_listing',
@@ -1924,6 +2016,15 @@ app.put('/api/admin/settings', requireAdmin, asyncHandler(async (req, res) => {
   for (const key of allowed) {
     if (req.body[key] === undefined) continue;
     let val = String(req.body[key]).trim();
+    if (['hero_text_line1', 'hero_text_line2', 'hero_text_line3'].includes(key)) {
+      val = val.slice(0, 60);
+    }
+    if (key === 'hero_show_overlay_text') {
+      val = val === '0' || val === 'false' ? '0' : '1';
+    }
+    if (key === 'hero_mobile_text_theme' || key === 'hero_desktop_text_theme') {
+      val = val === 'light' ? 'light' : 'dark';
+    }
     if (['max_vehicles_per_user', 'max_houses_per_user', 'max_images_per_listing'].includes(key)) {
       const n = Math.floor(Number(val));
       if (!Number.isFinite(n) || n < 1 || n > 100) {
@@ -1980,6 +2081,95 @@ app.put('/api/admin/password', requireAdmin, loginIpLimiter, asyncHandler(async 
 
   res.json({ ok: true, message: 'Password updated successfully.' });
 }));
+
+function parseHeroSlidesList(rawJson, legacyUrl) {
+  let list = [];
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        list = parsed
+          .map((u) => sanitizeHttpUrl(u))
+          .filter(Boolean);
+      }
+    } catch {
+      list = [];
+    }
+  }
+  if (!list.length && legacyUrl) {
+    const safe = sanitizeHttpUrl(legacyUrl);
+    if (safe) list.push(safe);
+  }
+  return list.slice(0, 10);
+}
+
+async function readHeroSlides(variant) {
+  const arrKey = `hero_${variant}_images`;
+  const singleKey = `hero_${variant}_image`;
+  const [arrRow, singleRow] = await Promise.all([
+    db.get('SELECT value FROM settings WHERE key = ?', arrKey),
+    db.get('SELECT value FROM settings WHERE key = ?', singleKey),
+  ]);
+  return parseHeroSlidesList(arrRow?.value || '', singleRow?.value || '');
+}
+
+async function saveHeroSlides(variant, list) {
+  const clean = (Array.isArray(list) ? list : []).slice(0, 10);
+  await setSetting(db, `hero_${variant}_images`, JSON.stringify(clean));
+  await setSetting(db, `hero_${variant}_image`, clean[0] || '');
+  invalidatePublicCache('settings');
+  return clean;
+}
+
+for (const variant of ['desktop', 'mobile']) {
+  app.post(`/api/admin/settings/hero-${variant}-images`, requireAdmin, (req, res) => {
+    uploadBannerImage.array('images', 10)(req, res, async (err) => {
+      if (err) return res.status(400).json({ error: err.message });
+      const files = req.files || [];
+      if (!files.length) return res.status(400).json({ error: 'Please select at least one image file to upload.' });
+      const uploaded = [];
+      try {
+        const current = await readHeroSlides(variant);
+        if (current.length + files.length > 10) {
+          return res.status(400).json({ error: `Maximum 10 ${variant} hero slides allowed (currently ${current.length}).` });
+        }
+        for (const f of files) {
+          uploaded.push(await uploadToCloud(f, 'branding'));
+        }
+        const next = await saveHeroSlides(variant, [...current, ...uploaded]);
+        res.status(201).json({ images: next, settings: await getSettings(db) });
+      } catch (e) {
+        for (const u of uploaded) await deleteByUrl(u);
+        console.error(`Upload ${variant} hero slides error:`, e);
+        res.status(500).json({ error: e.message || `Could not upload ${variant} hero images.` });
+      }
+    });
+  });
+
+  app.put(`/api/admin/settings/hero-${variant}-images/order`, requireAdmin, asyncHandler(async (req, res) => {
+    const urls = Array.isArray(req.body?.urls) ? req.body.urls.map((u) => sanitizeHttpUrl(u)).filter(Boolean) : null;
+    if (!urls) return res.status(400).json({ error: 'Invalid slide order payload.' });
+    const current = await readHeroSlides(variant);
+    const currentSet = new Set(current);
+    if (urls.length !== current.length || !urls.every((u) => currentSet.has(u))) {
+      return res.status(400).json({ error: 'Slide order must match existing slides.' });
+    }
+    const next = await saveHeroSlides(variant, urls);
+    res.json({ images: next, settings: await getSettings(db) });
+  }));
+
+  app.delete(`/api/admin/settings/hero-${variant}-images`, requireAdmin, asyncHandler(async (req, res) => {
+    const targetUrl = sanitizeHttpUrl(req.body?.url || req.query?.url || '');
+    if (!targetUrl) return res.status(400).json({ error: 'Slide URL is required.' });
+    const current = await readHeroSlides(variant);
+    if (!current.includes(targetUrl)) {
+      return res.status(404).json({ error: 'Slide not found.' });
+    }
+    const next = await saveHeroSlides(variant, current.filter((u) => u !== targetUrl));
+    await deleteByUrl(targetUrl);
+    res.json({ ok: true, images: next, settings: await getSettings(db) });
+  }));
+}
 
 app.post('/api/admin/settings/hero-desktop-image', requireAdmin, (req, res) => {
   uploadBannerImage.single('image')(req, res, async (err) => {
@@ -2138,14 +2328,14 @@ app.patch('/api/admin/listings/:id', requireAdmin, asyncHandler(async (req, res)
      WHERE l.id = ?`,
     id
   );
-  invalidatePublicCache('stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ listing: (await hydrateListings([updated]))[0] });
 }));
 
 app.get('/api/admin/users', requireAdmin, asyncHandler(async (_req, res) => {
   const rows = (
     await db.all(
-      `SELECT u.id, u.name, u.email, u.role, u.phone, u.whatsapp, u.shop_name,
+      `SELECT u.id, u.name, u.email, u.role, u.phone, u.whatsapp, u.shop_name, u.nic_number,
               u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.approval_status, u.avatar_url, u.bio, u.area_id,
               u.max_vehicles_override, u.max_houses_override, u.status, u.created_at,
               a.name AS area_name,
@@ -2254,7 +2444,7 @@ app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =>
     );
   }
 
-  invalidatePublicCache('stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ ok: true });
 }));
 
@@ -2280,7 +2470,7 @@ app.delete('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =
   ]);
   await deleteByUrl(user.avatar_url);
   for (const img of imgs) await deleteByUrl(img.image_url);
-  invalidatePublicCache('stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ ok: true });
 }));
 
@@ -2291,7 +2481,7 @@ app.post('/api/admin/provinces', requireAdmin, asyncHandler(async (req, res) => 
   if (!name) return res.status(400).json({ error: 'Province name is required.' });
   try {
     const r = await db.run('INSERT INTO provinces (name, sort_order) VALUES (?, ?)', name, sortOrder);
-    invalidatePublicCache('locations', 'stats');
+    invalidatePublicCache();
     res.status(201).json({ id: r.lastInsertRowid, locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Province already exists.' });
@@ -2308,7 +2498,7 @@ app.put('/api/admin/provinces/:id', requireAdmin, asyncHandler(async (req, res) 
   if (!name) return res.status(400).json({ error: 'Province name is required.' });
   try {
     await db.run('UPDATE provinces SET name = ?, sort_order = ? WHERE id = ?', name, sortOrder, id);
-    invalidatePublicCache('locations');
+    invalidatePublicCache();
     res.json({ locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Province name already exists.' });
@@ -2325,7 +2515,7 @@ app.delete('/api/admin/provinces/:id', requireAdmin, asyncHandler(async (req, re
     { sql: 'DELETE FROM districts WHERE province_id = ?', args: [id] },
     { sql: 'DELETE FROM provinces WHERE id = ?', args: [id] },
   ]);
-  invalidatePublicCache('locations', 'stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ locations: await getLocationsTree() });
 }));
 
@@ -2343,7 +2533,7 @@ app.post('/api/admin/districts', requireAdmin, asyncHandler(async (req, res) => 
       name,
       sortOrder
     );
-    invalidatePublicCache('locations');
+    invalidatePublicCache();
     res.status(201).json({ id: r.lastInsertRowid, locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'District already exists in that province.' });
@@ -2366,7 +2556,7 @@ app.put('/api/admin/districts/:id', requireAdmin, asyncHandler(async (req, res) 
       { sql: 'UPDATE districts SET province_id = ?, name = ?, sort_order = ? WHERE id = ?', args: [provinceId, name, sortOrder, id] },
       { sql: 'UPDATE listings SET province_id = ? WHERE district_id = ?', args: [provinceId, id] },
     ]);
-    invalidatePublicCache('locations');
+    invalidatePublicCache();
     res.json({ locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'District already exists in that province.' });
@@ -2382,7 +2572,7 @@ app.delete('/api/admin/districts/:id', requireAdmin, asyncHandler(async (req, re
     { sql: 'DELETE FROM areas WHERE district_id = ?', args: [id] },
     { sql: 'DELETE FROM districts WHERE id = ?', args: [id] },
   ]);
-  invalidatePublicCache('locations', 'stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ locations: await getLocationsTree() });
 }));
 
@@ -2406,7 +2596,7 @@ app.post('/api/admin/areas', requireAdmin, asyncHandler(async (req, res) => {
       zoom,
       sortOrder
     );
-    invalidatePublicCache('locations');
+    invalidatePublicCache();
     res.status(201).json({ id: r.lastInsertRowid, locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Area already exists in that district.' });
@@ -2440,7 +2630,7 @@ app.put('/api/admin/areas/:id', requireAdmin, asyncHandler(async (req, res) => {
         args: [districtId, distRow.province_id, id],
       },
     ]);
-    invalidatePublicCache('locations', 'stats', 'sitemap');
+    invalidatePublicCache();
     res.json({ locations: await getLocationsTree() });
   } catch {
     res.status(409).json({ error: 'Area already exists in that district.' });
@@ -2455,7 +2645,7 @@ app.delete('/api/admin/areas/:id', requireAdmin, asyncHandler(async (req, res) =
     { sql: 'UPDATE users SET area_id = NULL WHERE area_id = ?', args: [id] },
     { sql: 'DELETE FROM areas WHERE id = ?', args: [id] },
   ]);
-  invalidatePublicCache('locations', 'stats', 'sitemap');
+  invalidatePublicCache();
   res.json({ locations: await getLocationsTree() });
 }));
 
