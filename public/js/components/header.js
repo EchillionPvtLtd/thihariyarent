@@ -39,6 +39,7 @@ export function renderHeader() {
   if (!header) return;
 
   const path = location.pathname;
+  const isUserProfilePage = /^\/users\/\d+\/?$/.test(path);
   const isHome =
     path === '/' ||
     path === '' ||
@@ -46,7 +47,7 @@ export function renderHeader() {
     path === '/register' ||
     path === '/contact' ||
     /^\/listings\/\d+\/?$/.test(path) ||
-    /^\/users\/\d+\/?$/.test(path);
+    (isUserProfilePage && !isPhoneView());
   header.classList.toggle('is-home', isHome);
   const siteName = state.settings.site_name || 'Thihariya Rent';
   const isActive = (target) => {
