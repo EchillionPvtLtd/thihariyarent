@@ -62,7 +62,7 @@ function securityHeaders(_req, res, next) {
       "font-src 'self' data: https://fonts.gstatic.com",
       "img-src 'self' data: blob: https://res.cloudinary.com https://*.tile.openstreetmap.org https://*.googleusercontent.com https://www.gstatic.com",
       "connect-src 'self' https://res.cloudinary.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://accounts.google.com",
-      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://maps.google.com https://www.google.com",
       "form-action 'self'",
       "upgrade-insecure-requests",
     ]

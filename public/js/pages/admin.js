@@ -4,6 +4,7 @@ import {
   formatPrice,
   formatUnit,
   initials,
+  extractCoordsFromMapUrl,
   openModal,
   closeModal,
   confirmAction,
@@ -687,32 +688,32 @@ export async function renderAdmin(root, params) {
                   <input name="hero_text_line3" class="input" maxlength="60" value="${escapeHtml(s.hero_text_line3 ?? 'IN THIHARIYA & NEARBY')}" placeholder="IN THIHARIYA & NEARBY" />
                 </div>
               </div>
-              <div class="form-grid-2">
-                <div class="field">
-                  <label>Mobile Text Color</label>
-                  <select name="hero_mobile_text_theme" class="select">
-                    <option value="dark" ${s.hero_mobile_text_theme === 'light' ? '' : 'selected'}>Black text (for light / yellow bg)</option>
-                    <option value="light" ${s.hero_mobile_text_theme === 'light' ? 'selected' : ''}>White text (for dark bg)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Desktop Text Color</label>
-                  <select name="hero_desktop_text_theme" class="select">
-                    <option value="light" ${s.hero_desktop_text_theme === 'dark' ? '' : 'selected'}>White text (for dark bg)</option>
-                    <option value="dark" ${s.hero_desktop_text_theme === 'dark' ? '' : 'selected'}>Black text (for light / yellow bg)</option>
-                  </select>
-                </div>
+              <div class="field">
+                <label>Mobile Text Color</label>
+                <select name="hero_mobile_text_theme" class="select">
+                  <option value="dark" ${s.hero_mobile_text_theme === 'light' ? '' : 'selected'}>Black text (for light / yellow bg)</option>
+                  <option value="light" ${s.hero_mobile_text_theme === 'light' ? 'selected' : ''}>White text (for dark bg)</option>
+                </select>
+                <div class="field-hint">Desktop hero uses the classic dark shade with white text.</div>
               </div>
-              <div class="field-hint">Text stays crisp and scales smoothly across all phones and PCs while background slides swipe behind it.</div>
+              <div class="field-hint">Text stays crisp and scales smoothly across all phones and PCs while mobile background slides swipe behind it.</div>
             </div>
             <div class="field" style="margin-top:14px;">
-              <label>Desktop Hero Background Slides (PC &amp; landscape tablets)</label>
-              <div class="adm-hero-slides" id="s-hero-desktop-slides"></div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;">
-                <input id="s-hero-desktop-files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;flex:1;min-width:200px;" />
-                <button type="button" class="btn btn-sm btn-dark" id="s-hero-desktop-upload-btn">Upload Slide(s)</button>
+              <label>Desktop Hero Banner Image (PC &amp; landscape tablets)</label>
+              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:6px;">
+                <div style="width:208px;height:117px;background:#141414;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">
+                  <img id="s-hero-desktop-preview" src="${escapeHtml(s.hero_desktop_image || '/images/hero-banner.jpg')}" alt="Desktop hero preview" style="width:100%;height:100%;object-fit:cover;display:block;" />
+                </div>
+                <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
+                  <input id="s-hero-desktop-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="input" style="padding:6px;" />
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-sm btn-dark" id="s-hero-desktop-upload-btn">Upload Desktop Image</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="s-hero-desktop-reset-btn" ${s.hero_desktop_image ? '' : 'hidden'}>Reset to Default</button>
+                    <span class="adm-muted" id="s-hero-desktop-status">${s.hero_desktop_image ? 'Using custom uploaded image' : 'Using default built-in image'}</span>
+                  </div>
+                  <div class="field-hint">Recommended size: <strong>1600 &times; 900 px</strong> (16:9 ratio). Shows as a single image with dark shade for white text. JPG, PNG, WebP, or GIF, max 6 MB.</div>
+                </div>
               </div>
-              <div class="field-hint">Add up to 10 slides (<strong>1600 &times; 900 px</strong>, 16:9 recommended). Multiple slides auto-swipe every 4.2s.</div>
             </div>
             <div class="field" style="margin-top:14px;">
               <label>Mobile Hero Background Slides (phones &le; 720px)</label>
@@ -1109,11 +1110,67 @@ export async function renderAdmin(root, params) {
       paint();
     };
 
-    bindHeroSlidesControl({
-      variant: 'desktop',
+    const bindSingleHeroImageControl = ({ prefix, endpoint, defaultSrc, label }) => {
+      const previewEl = document.getElementById(`${prefix}-preview`);
+      const fileEl = document.getElementById(`${prefix}-file`);
+      const uploadBtn = document.getElementById(`${prefix}-upload-btn`);
+      const resetBtn = document.getElementById(`${prefix}-reset-btn`);
+      const statusEl = document.getElementById(`${prefix}-status`);
+      const alertBox = document.getElementById('admin-settings-alert');
+
+      uploadBtn?.addEventListener('click', async () => {
+        const file = fileEl?.files?.[0];
+        if (!file) {
+          toast('Please select an image file first.', 'error');
+          return;
+        }
+        const ok = await confirmAction({
+          title: `Upload ${label}`,
+          message: `Replace the ${label.toLowerCase()} with "${file.name}"?`,
+          confirmText: 'Upload',
+        });
+        if (!ok) return;
+        alertBox.innerHTML = '';
+        await runAction(uploadBtn, async () => {
+          const fd = new FormData();
+          fd.set('image', file);
+          const data = await apiRequest(endpoint, { method: 'POST', body: fd });
+          if (previewEl) previewEl.src = data.url || defaultSrc;
+          if (resetBtn) resetBtn.hidden = false;
+          if (statusEl) statusEl.textContent = 'Using custom uploaded image';
+          fileEl.value = '';
+          await refreshBootstrap();
+          showAlert(alertBox, `${label} updated.`, 'success');
+          toast(`${label} uploaded.`);
+        });
+      });
+
+      resetBtn?.addEventListener('click', async () => {
+        const ok = await confirmAction({
+          title: `Reset ${label}`,
+          message: `Remove custom ${label.toLowerCase()} and restore the default image?`,
+          confirmText: 'Reset',
+          danger: true,
+        });
+        if (!ok) return;
+        alertBox.innerHTML = '';
+        await runAction(resetBtn, async () => {
+          await apiRequest(endpoint, { method: 'DELETE' });
+          if (previewEl) previewEl.src = defaultSrc;
+          resetBtn.hidden = true;
+          if (statusEl) statusEl.textContent = 'Using default built-in image';
+          await refreshBootstrap();
+          showAlert(alertBox, `${label} reset to default.`, 'success');
+          toast('Restored default image.');
+        });
+      });
+    };
+
+    bindSingleHeroImageControl({
       prefix: 's-hero-desktop',
+      endpoint: '/api/admin/settings/hero-desktop-image',
       defaultSrc: '/images/hero-banner.jpg',
-      label: 'Desktop Hero',
+      label: 'Desktop Hero Image',
     });
 
     bindHeroSlidesControl({
@@ -1575,6 +1632,9 @@ export async function renderAdmin(root, params) {
                             <span class="badge ${u.role === 'admin' ? 'badge-dark' : 'badge-light'}">${escapeHtml(u.role)}</span>
                             <span class="adm-muted">${escapeHtml(u.area_name || 'No area')}${u.phone ? ` | ${escapeHtml(u.phone)}` : ''}</span>
                           </div>
+                          <div class="adm-item-sub">
+                            <span class="adm-mono">${u.lat !== null && u.lat !== undefined && u.lat !== '' && u.lng !== null && u.lng !== undefined && u.lng !== '' ? `${Number(u.lat).toFixed(4)}, ${Number(u.lng).toFixed(4)}` : 'No pin set'}</span>
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -1593,9 +1653,9 @@ export async function renderAdmin(root, params) {
                     </td>
                     <td>
                       <div class="adm-flag-stack">
-                        <button type="button" class="adm-flag-btn ${u.is_shop ? 'is-dark' : ''}" data-toggle-shop="${u.id}" data-val="${u.is_shop ? '1' : '0'}">${u.is_shop ? 'Rental: On' : 'Rental: Off'}</button>
                         <button type="button" class="adm-flag-btn ${u.is_featured_shop ? 'is-yellow' : ''}" data-toggle-fshop="${u.id}" data-val="${u.is_featured_shop ? '1' : '0'}">${u.is_featured_shop ? 'Featured: On' : 'Featured: Off'}</button>
                         <button type="button" class="adm-flag-btn ${u.is_verified ? 'is-verified' : ''}" data-toggle-verified="${u.id}" data-val="${u.is_verified ? '1' : '0'}">${u.is_verified ? 'Verified' : 'Verify'}</button>
+                        <button type="button" class="adm-flag-btn" data-user-coords-id="${u.id}">Edit Pin</button>
                       </div>
                     </td>
                     <td>
@@ -1637,6 +1697,7 @@ export async function renderAdmin(root, params) {
                     <div class="adm-muted">${escapeHtml(u.email)}</div>
                     ${u.nic_number ? `<div class="adm-muted" style="font-weight:700;color:var(--ink);">NIC: ${escapeHtml(u.nic_number)}</div>` : ''}
                     <div class="adm-muted">${escapeHtml(u.area_name || 'No area')}${u.phone ? ` | ${escapeHtml(u.phone)}` : ''} | ${u.vehicle_count} V | ${u.house_count} H</div>
+                    <div class="adm-mono" style="margin-top:2px;">${u.lat !== null && u.lat !== undefined && u.lat !== '' && u.lng !== null && u.lng !== undefined && u.lng !== '' ? `${Number(u.lat).toFixed(4)}, ${Number(u.lng).toFixed(4)}` : 'No pin set'}</div>
                   </div>
                 </div>
 
@@ -1660,9 +1721,9 @@ export async function renderAdmin(root, params) {
                 </div>
 
                 <div class="adm-m-flags">
-                  <button type="button" class="adm-flag-btn ${u.is_shop ? 'is-dark' : ''}" data-toggle-shop="${u.id}" data-val="${u.is_shop ? '1' : '0'}">${u.is_shop ? 'Rental: On' : 'Rental: Off'}</button>
                   <button type="button" class="adm-flag-btn ${u.is_featured_shop ? 'is-yellow' : ''}" data-toggle-fshop="${u.id}" data-val="${u.is_featured_shop ? '1' : '0'}">${u.is_featured_shop ? 'Featured: On' : 'Featured: Off'}</button>
                   <button type="button" class="adm-flag-btn ${u.is_verified ? 'is-verified' : ''}" data-toggle-verified="${u.id}" data-val="${u.is_verified ? '1' : '0'}">${u.is_verified ? 'Verified' : 'Verify'}</button>
+                  <button type="button" class="adm-flag-btn" data-user-coords-id="${u.id}">Edit Pin</button>
                 </div>
 
                 <div class="adm-m-actions adm-m-wrap">
@@ -1740,25 +1801,11 @@ export async function renderAdmin(root, params) {
       });
     });
 
-    listBody.querySelectorAll('[data-toggle-shop]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const next = btn.dataset.val !== '1';
-        const ok = await confirmAction({
-          title: next ? 'Mark as Rental Business' : 'Remove Rental Flag',
-          message: next
-            ? 'List this account as a local Rental Business?'
-            : 'Remove the local Rental Business flag from this account?',
-          confirmText: next ? 'Confirm' : 'Remove',
-        });
-        if (!ok) return;
-        await runAction(btn, async () => {
-          await apiRequest(`/api/admin/users/${btn.dataset.toggleShop}`, {
-            method: 'PATCH',
-            body: { is_shop: next },
-          });
-          toast('Updated rental flag.');
-          await reloadUsers();
-        });
+    listBody.querySelectorAll('[data-user-coords-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const u = users.find((x) => x.id === Number(btn.dataset.userCoordsId));
+        if (!u) return;
+        openUserCoordsModal(u, reloadUsers);
       });
     });
 
@@ -1776,7 +1823,7 @@ export async function renderAdmin(root, params) {
         await runAction(btn, async () => {
           await apiRequest(`/api/admin/users/${btn.dataset.toggleFshop}`, {
             method: 'PATCH',
-            body: next ? { is_featured_shop: true, is_shop: true } : { is_featured_shop: false },
+            body: { is_featured_shop: next },
           });
           toast('Updated Featured Rental status.');
           await reloadUsers();
@@ -2618,6 +2665,101 @@ export async function renderAdmin(root, params) {
   // =========================================================
   // MODALS
   // =========================================================
+  function openUserCoordsModal(user, onSaved) {
+    const defLat =
+      user.lat !== null && user.lat !== undefined && user.lat !== '' && Number.isFinite(Number(user.lat))
+        ? Number(user.lat)
+        : Number(state.settings?.map_default_lat || 7.1265);
+    const defLng =
+      user.lng !== null && user.lng !== undefined && user.lng !== '' && Number.isFinite(Number(user.lng))
+        ? Number(user.lng)
+        : Number(state.settings?.map_default_lng || 80.0706);
+    const label = user.shop_name || user.name || `Account #${user.id}`;
+
+    openModal({
+      title: `Rental Coordinates: ${label}`,
+      bodyHtml: `
+        <form id="user-coords-form">
+          <div class="field">
+            <label>Google Map Link (Optional)</label>
+            <input name="google_map_url" id="ucm-gmap" type="url" class="input" value="${escapeHtml(user.google_map_url || '')}" placeholder="https://www.google.com/maps/@7.1265,80.0706,15z" />
+            <div class="field-hint">Pasting a Google Maps URL auto-fills Latitude and Longitude below.</div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label>Latitude *</label>
+              <input name="lat" id="ucm-lat" type="number" step="0.000001" class="input" value="${escapeHtml(defLat)}" required />
+            </div>
+            <div class="field">
+              <label>Longitude *</label>
+              <input name="lng" id="ucm-lng" type="number" step="0.000001" class="input" value="${escapeHtml(defLng)}" required />
+            </div>
+          </div>
+          <div class="field-hint">Drag the pin or click anywhere on the map to correct this rental's location. All of their <strong>vehicle</strong> listings will sync to these coordinates automatically.</div>
+          <div id="ucm-map" class="picker-map"></div>
+        </form>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn-outline" data-modal-close>Cancel</button>
+        <button type="button" class="btn btn-yellow" id="ucm-save-btn">Save Coordinates</button>
+      `,
+      onMount: (backdrop) => {
+        const gmapInput = backdrop.querySelector('#ucm-gmap');
+        const latInput = backdrop.querySelector('#ucm-lat');
+        const lngInput = backdrop.querySelector('#ucm-lng');
+        const picker = initPickerMap(backdrop.querySelector('#ucm-map'), {
+          lat: defLat,
+          lng: defLng,
+          zoom: 15,
+          category: user.account_type === 'house' ? 'house' : 'vehicle',
+          onChange: (la, ln) => {
+            latInput.value = la;
+            lngInput.value = ln;
+          },
+        });
+        gmapInput?.addEventListener('input', (e) => {
+          const coords = extractCoordsFromMapUrl(e.target.value);
+          if (coords) {
+            latInput.value = coords.lat;
+            lngInput.value = coords.lng;
+            picker?.setPosition(coords.lat, coords.lng, 15);
+          }
+        });
+        latInput?.addEventListener('change', () => picker?.setPosition(latInput.value, lngInput.value));
+        lngInput?.addEventListener('change', () => picker?.setPosition(latInput.value, lngInput.value));
+
+        const saveBtn = backdrop.querySelector('#ucm-save-btn');
+        saveBtn?.addEventListener('click', async () => {
+          const la = Number(latInput.value);
+          const ln = Number(lngInput.value);
+          if (!Number.isFinite(la) || la < -90 || la > 90 || !Number.isFinite(ln) || ln < -180 || ln > 180) {
+            toast('Please enter valid Latitude and Longitude values.', 'error');
+            return;
+          }
+          const ok = await confirmAction({
+            title: 'Save Rental Coordinates',
+            message: `Update pin coordinates for "${label}" (and sync any vehicle listings)?`,
+            confirmText: 'Save Coordinates',
+          });
+          if (!ok) return;
+          await runAction(saveBtn, async () => {
+            await apiRequest(`/api/admin/users/${user.id}`, {
+              method: 'PATCH',
+              body: {
+                google_map_url: String(gmapInput.value || '').trim(),
+                lat: la,
+                lng: ln,
+              },
+            });
+            toast('Rental coordinates updated.');
+            closeModal();
+            onSaved();
+          });
+        });
+      },
+    });
+  }
+
   function openCoordsModal(listing, onSaved) {
     const areas = state.locations.areas || [];
     const districts = state.locations.districts || [];
@@ -3071,16 +3213,38 @@ export async function renderAdmin(root, params) {
     root.querySelector('#adm-side-backdrop')?.addEventListener('click', closeMobileSidebar);
     root.querySelector('#adm-logout-btn')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
-      await runAction(btn, async () => {
-        await firebaseSignOut().catch(() => {});
+      if (btn.disabled) return;
+      const ok = await confirmAction({
+        title: 'Sign Out',
+        message: 'Are you sure you want to sign out of the admin panel?',
+        confirmText: 'Sign Out',
+        cancelText: 'Cancel',
+        danger: true,
+      });
+      if (!ok) return;
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.style.opacity = '0.7';
+      btn.innerHTML = `<span>Signing out...</span>`;
+      try {
+        firebaseSignOut().catch(() => {});
         await apiRequest('/api/auth/logout', { method: 'POST' });
+        state.user = null;
         state.pendingFirebaseReg = null;
-        await refreshBootstrap();
+        state.usage = { vehicles: 0, houses: 0, total: 0 };
         renderHeader();
         renderFooter();
         toast('Signed out.');
         navigate('/');
-      });
+        refreshBootstrap().catch(() => {});
+      } catch (err) {
+        toast(err.message || 'Sign out failed.', 'error');
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.style.opacity = '';
+          btn.innerHTML = origHtml;
+        }
+      }
     });
 
     if (activeTab !== 'overview') {

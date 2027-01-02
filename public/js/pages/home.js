@@ -51,27 +51,27 @@ export async function renderHome(root) {
   };
 
   const desktopSlides = getHeroSlides('desktop', '/images/hero-banner.jpg');
+  const safeDesktopHero = desktopSlides[0]?.url || '/images/hero-banner.jpg';
   const mobileSlides = getHeroSlides('mobile', '/images/hero-mobile-banner.jpg?v=14');
   const defaultShowText = settings.hero_show_overlay_text !== '0';
   const defaultLine1 = String(settings.hero_text_line1 ?? '').trim() || 'RENT VEHICLES';
   const defaultLine2 = String(settings.hero_text_line2 ?? '').trim() || '& PROPERTIES';
   const defaultLine3 = String(settings.hero_text_line3 ?? '').trim() || 'IN THIHARIYA & NEARBY';
   const defaultMobTheme = settings.hero_mobile_text_theme === 'light' ? 'light' : 'dark';
-  const defaultDeskTheme = settings.hero_desktop_text_theme === 'dark' ? 'dark' : 'light';
   const hasCustomMob = Boolean(settings.hero_mobile_image || settings.hero_mobile_images);
 
   const resolveCopy = (slide, variant) => {
-    const defTheme = variant === 'mobile' ? defaultMobTheme : defaultDeskTheme;
+    const defTheme = variant === 'mobile' ? defaultMobTheme : 'light';
     return {
       line1: slide?.line1 || defaultLine1,
       line2: slide?.line2 || defaultLine2,
       line3: slide?.line3 || defaultLine3,
       showText: slide?.show_text === null || slide?.show_text === undefined ? defaultShowText : Boolean(slide.show_text),
-      theme: slide?.theme === 'dark' || slide?.theme === 'light' ? slide.theme : defTheme,
+      theme: variant === 'mobile' && (slide?.theme === 'dark' || slide?.theme === 'light') ? slide.theme : defTheme,
     };
   };
 
-  const firstDesk = resolveCopy(desktopSlides[0], 'desktop');
+  const firstDesk = { line1: defaultLine1, line2: defaultLine2, line3: defaultLine3, showText: defaultShowText, theme: 'light' };
   const firstMob = resolveCopy(mobileSlides[0], 'mobile');
 
   const renderOverlayInner = (copy) => `
@@ -125,10 +125,9 @@ export async function renderHome(root) {
 
   root.innerHTML = `
     <div class="fold-screen">
-      <section class="hero">
+      <section class="hero" style="background-image:url('${escapeHtml(safeDesktopHero)}')">
         <div class="container hero-inner">
-          <div class="hero-main hero-desk-${firstDesk.theme}" id="hero-desk-main">
-            ${renderSliderTrack(desktopSlides, 'hero-desk-slider', 'hero-desk-slider', 'desktop')}
+          <div class="hero-main" id="hero-desk-main" style="background-image:url('${escapeHtml(safeDesktopHero)}')">
             <h1 id="hero-desk-overlay" class="hero-title hero-overlay-copy hero-desk-only-copy${firstDesk.showText ? '' : ' is-copy-hidden'}">
               ${renderOverlayInner(firstDesk)}
             </h1>
@@ -681,24 +680,6 @@ export async function renderHome(root) {
     start();
   };
 
-  initHeroBgSlider('hero-desk-slider', desktopSlides.length, (nextIdx) => {
-    const deskMain = document.getElementById('hero-desk-main');
-    const deskOverlay = document.getElementById('hero-desk-overlay');
-    const copy = resolveCopy(desktopSlides[nextIdx], 'desktop');
-    if (deskMain) {
-      deskMain.classList.toggle('hero-desk-dark', copy.theme === 'dark');
-      deskMain.classList.toggle('hero-desk-light', copy.theme !== 'dark');
-    }
-    if (deskOverlay) {
-      deskOverlay.style.opacity = '0';
-      setTimeout(() => {
-        if (!deskOverlay.isConnected) return;
-        deskOverlay.classList.toggle('is-copy-hidden', !copy.showText);
-        deskOverlay.innerHTML = renderOverlayInner(copy);
-        deskOverlay.style.opacity = '';
-      }, 150);
-    }
-  });
   initHeroBgSlider('hero-mob-slider', mobileSlides.length);
 
   renderSearchFields(state.homeMode);

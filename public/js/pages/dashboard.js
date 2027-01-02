@@ -126,6 +126,31 @@ export async function renderDashboard(root, params) {
     `;
   }
 
+  function renderStatusSelect(l) {
+    const isAdmin = state.user.role === 'admin';
+    const cur = l.status || 'active';
+    const lockedPending = cur === 'pending' && !isAdmin;
+    const toneCls =
+      cur === 'active'
+        ? 'is-active'
+        : cur === 'rented'
+        ? 'is-rented'
+        : cur === 'pending'
+        ? 'is-pending'
+        : 'is-hidden';
+    if (lockedPending) {
+      return `<span class="badge badge-yellow">Pending</span>`;
+    }
+    return `
+      <select class="select dash-status-select ${toneCls}" data-quick-status-id="${l.id}" aria-label="Change listing status">
+        <option value="active" ${cur === 'active' ? 'selected' : ''}>Available</option>
+        <option value="rented" ${cur === 'rented' ? 'selected' : ''}>Rented</option>
+        ${isAdmin ? `<option value="pending" ${cur === 'pending' ? 'selected' : ''}>Pending</option>` : ''}
+        <option value="hidden" ${cur === 'hidden' ? 'selected' : ''}>Hidden</option>
+      </select>
+    `;
+  }
+
   function renderListingsTab() {
     return `
       <div class="panel-card">
@@ -166,7 +191,7 @@ export async function renderDashboard(root, params) {
                     <td>${l.category === 'vehicle' ? 'Vehicle' : 'Property'}</td>
                     <td style="font-weight:700;white-space:nowrap;">Rs. ${formatPrice(l.price)} ${formatUnit(l.price_unit)}</td>
                     <td>${escapeHtml(l.area_name || '-')}</td>
-                    <td><span class="badge ${l.status === 'active' ? 'badge-green' : l.status === 'rented' ? 'badge-rented' : 'badge-hidden'}">${escapeHtml(l.status)}</span></td>
+                    <td>${renderStatusSelect(l)}</td>
                     <td>${l.images.length} / ${limits.maxImages}</td>
                     <td>
                       <div class="table-actions">
@@ -205,6 +230,7 @@ export async function renderDashboard(root, params) {
                   </div>
                 </a>
                 <div class="dash-m-actions">
+                  ${renderStatusSelect(l)}
                   <button type="button" class="btn btn-sm btn-outline" data-edit-id="${l.id}">Edit</button>
                   <button type="button" class="btn btn-sm btn-danger" data-del-id="${l.id}">Delete</button>
                 </div>
@@ -472,7 +498,7 @@ export async function renderDashboard(root, params) {
     return `
       <div class="panel-card">
         <div class="dash-panel-head">
-          <h2>Profile &amp; Rental Business</h2>
+          <h2>Profile Details</h2>
           <span class="badge ${u.account_type === 'house' ? 'badge-yellow' : 'badge-dark'}">${
             u.role === 'admin'
               ? 'Admin (All)'
@@ -533,13 +559,6 @@ export async function renderDashboard(root, params) {
                 )
                 .join('')}
             </select>
-          </div>
-
-          <div class="field">
-            <label class="checkbox-row">
-              <input type="checkbox" name="is_shop" value="1" ${u.is_shop ? 'checked' : ''} />
-              Show as a local Rental Business
-            </label>
           </div>
 
           <div class="field">
@@ -874,6 +893,52 @@ export async function renderDashboard(root, params) {
       activeTab = 'new';
       draw();
     });
+    root.querySelectorAll('[data-quick-status-id]').forEach((sel) => {
+      let prev = sel.value;
+      const applyTone = (val) => {
+        sel.classList.remove('is-active', 'is-rented', 'is-pending', 'is-hidden');
+        sel.classList.add(
+          val === 'active' ? 'is-active' : val === 'rented' ? 'is-rented' : val === 'pending' ? 'is-pending' : 'is-hidden'
+        );
+      };
+      sel.addEventListener('change', async () => {
+        const id = Number(sel.dataset.quickStatusId);
+        const next = sel.value;
+        applyTone(next);
+        sel.disabled = true;
+        try {
+          await apiRequest(`/api/listings/${id}/status`, {
+            method: 'PATCH',
+            body: { status: next },
+          });
+          const item = myListings.find((l) => l.id === id);
+          if (item) item.status = next;
+          prev = next;
+          publicData = null;
+          // Sync matching duplicate select (desktop/mobile) and mobile badge if present
+          root.querySelectorAll(`[data-quick-status-id="${id}"]`).forEach((other) => {
+            other.value = next;
+            other.classList.remove('is-active', 'is-rented', 'is-pending', 'is-hidden');
+            other.classList.add(
+              next === 'active' ? 'is-active' : next === 'rented' ? 'is-rented' : next === 'pending' ? 'is-pending' : 'is-hidden'
+            );
+          });
+          const mBadge = sel.closest('.dash-m-card')?.querySelector('.dash-m-badges .badge:first-child');
+          if (mBadge) {
+            mBadge.className = `badge ${next === 'active' ? 'badge-green' : next === 'rented' ? 'badge-rented' : 'badge-hidden'}`;
+            mBadge.textContent = next;
+          }
+          toast(`Status changed to ${next === 'active' ? 'Available' : next === 'rented' ? 'Rented' : next === 'pending' ? 'Pending' : 'Hidden'}.`);
+        } catch (err) {
+          sel.value = prev;
+          applyTone(prev);
+          toast(err.message || 'Could not update status.', 'error');
+        } finally {
+          sel.disabled = false;
+        }
+      });
+    });
+
     root.querySelectorAll('[data-edit-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         editingListing = myListings.find((l) => l.id === Number(btn.dataset.editId)) || null;

@@ -486,7 +486,6 @@ async function validateRegistrationFields(body, emailOverride = '') {
   const phone = String(body.phone || '').trim();
   const whatsapp = String(body.whatsapp || '').trim();
   const shopName = String(body.shop_name || '').trim();
-  const isShop = body.is_shop === '1' || body.is_shop === 'true' || body.is_shop === true ? 1 : 0;
   const bio = String(body.bio || '').trim().slice(0, 600);
   const areaId = body.area_id ? Number(body.area_id) : null;
   const rawAccountType = String(body.account_type || '').trim().toLowerCase();
@@ -526,7 +525,7 @@ async function validateRegistrationFields(body, emailOverride = '') {
     phone,
     whatsapp: whatsapp || phone.replace(/[^0-9+]/g, ''),
     shopName,
-    isShop: isShop || shopName ? 1 : 0,
+    isShop: 0,
     bio,
     validAreaId: areaRow.id,
     rawAccountType,
@@ -814,12 +813,6 @@ app.put('/api/profile', requireAuth, uploadMutationLimiter, (req, res) => {
       const whatsapp = String(req.body.whatsapp ?? req.user.whatsapp ?? '').trim();
       const shopName = String(req.body.shop_name ?? req.user.shop_name ?? '').trim();
       const bio = String(req.body.bio ?? req.user.bio ?? '').trim().slice(0, 600);
-      const isShop =
-        req.body.is_shop !== undefined
-          ? req.body.is_shop === '1' || req.body.is_shop === 'true' || req.body.is_shop === true
-            ? 1
-            : 0
-          : req.user.is_shop;
       const areaId = req.body.area_id ? Number(req.body.area_id) : null;
       const googleMapUrl =
         req.body.google_map_url !== undefined
@@ -850,14 +843,13 @@ app.put('/api/profile', requireAuth, uploadMutationLimiter, (req, res) => {
 
       await db.run(
         `UPDATE users
-         SET name = ?, phone = ?, whatsapp = ?, shop_name = ?, is_shop = ?, bio = ?, area_id = ?, avatar_url = ?,
+         SET name = ?, phone = ?, whatsapp = ?, shop_name = ?, bio = ?, area_id = ?, avatar_url = ?,
              google_map_url = ?, lat = ?, lng = ?
          WHERE id = ?`,
         name,
         phone,
         whatsapp,
         shopName,
-        isShop,
         bio,
         validAreaId,
         avatarUrl,
@@ -1720,6 +1712,34 @@ app.put('/api/listings/:id', requireAuth, uploadMutationLimiter, asyncHandler(as
   });
 }));
 
+app.patch('/api/listings/:id/status', requireAuth, asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid listing ID.' });
+  }
+  const existing = await db.get('SELECT id, user_id, status FROM listings WHERE id = ?', id);
+  if (!existing) return res.status(404).json({ error: 'Listing not found.' });
+  if (req.user.role !== 'admin' && existing.user_id !== req.user.id) {
+    return res.status(403).json({ error: 'You do not have permission to update this listing.' });
+  }
+  const allowedStatuses =
+    req.user.role === 'admin' ? ['active', 'rented', 'pending', 'hidden'] : ['active', 'rented', 'hidden'];
+  const nextStatus = String(req.body?.status || '').trim().toLowerCase();
+  if (!allowedStatuses.includes(nextStatus)) {
+    return res.status(400).json({ error: 'Invalid listing status.' });
+  }
+  if (req.user.role !== 'admin' && existing.status === 'pending') {
+    return res.status(403).json({ error: 'Pending listings must be approved by admin first.' });
+  }
+  await db.run(
+    "UPDATE listings SET status = ?, updated_at = datetime('now') WHERE id = ?",
+    nextStatus,
+    id
+  );
+  invalidatePublicCache();
+  res.json({ ok: true, id, status: nextStatus });
+}));
+
 app.delete('/api/listings/:id', requireAuth, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
@@ -2148,7 +2168,7 @@ async function saveHeroSlides(variant, list) {
   return clean;
 }
 
-for (const variant of ['desktop', 'mobile']) {
+for (const variant of ['mobile']) {
   app.post(`/api/admin/settings/hero-${variant}-images`, requireAdmin, (req, res) => {
     uploadBannerImage.array('images', 10)(req, res, async (err) => {
       if (err) return res.status(400).json({ error: err.message });
@@ -2228,6 +2248,7 @@ app.post('/api/admin/settings/hero-desktop-image', requireAdmin, (req, res) => {
       const oldUrl = existing?.value || '';
       const newUrl = await uploadToCloud(req.file, 'branding');
       await setSetting(db, 'hero_desktop_image', newUrl);
+      await setSetting(db, 'hero_desktop_images', '');
       if (oldUrl && oldUrl !== newUrl) await deleteByUrl(oldUrl);
       invalidatePublicCache('settings');
       res.json({ url: newUrl, settings: await getSettings(db) });
@@ -2242,6 +2263,7 @@ app.delete('/api/admin/settings/hero-desktop-image', requireAdmin, asyncHandler(
   const existing = await db.get('SELECT value FROM settings WHERE key = ?', 'hero_desktop_image');
   const oldUrl = existing?.value || '';
   await setSetting(db, 'hero_desktop_image', '');
+  await setSetting(db, 'hero_desktop_images', '');
   if (oldUrl) await deleteByUrl(oldUrl);
   invalidatePublicCache('settings');
   res.json({ ok: true, settings: await getSettings(db) });
@@ -2385,6 +2407,7 @@ app.get('/api/admin/users', requireAdmin, asyncHandler(async (_req, res) => {
     await db.all(
       `SELECT u.id, u.name, u.email, u.role, u.phone, u.whatsapp, u.shop_name, u.nic_number,
               u.is_shop, u.is_featured_shop, u.is_verified, u.account_type, u.approval_status, u.avatar_url, u.bio, u.area_id,
+              u.google_map_url, u.lat, u.lng,
               u.max_vehicles_override, u.max_houses_override, u.status, u.created_at,
               a.name AS area_name,
               (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id AND l.category = 'vehicle') AS vehicle_count,
@@ -2426,13 +2449,12 @@ app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =>
   }
 
   const isShop = req.body.is_shop !== undefined ? (req.body.is_shop ? 1 : 0) : existing.is_shop;
-  let isFeaturedShop =
+  const isFeaturedShop =
     req.body.is_featured_shop !== undefined
       ? req.body.is_featured_shop
         ? 1
         : 0
       : existing.is_featured_shop;
-  if (!isShop) isFeaturedShop = 0;
   const isVerified =
     req.body.is_verified !== undefined ? (req.body.is_verified ? 1 : 0) : existing.is_verified;
   const accountType = req.body.account_type !== undefined ? req.body.account_type : existing.account_type || 'both';
@@ -2440,6 +2462,41 @@ app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =>
     req.body.approval_status !== undefined ? req.body.approval_status : existing.approval_status || 'approved';
   const role = req.body.role !== undefined ? req.body.role : existing.role;
   const status = req.body.status !== undefined ? req.body.status : existing.status;
+
+  const hasCoordUpdate =
+    req.body.lat !== undefined || req.body.lng !== undefined || req.body.google_map_url !== undefined;
+  let nextGmapUrl = existing.google_map_url || '';
+  let nextLat = existing.lat;
+  let nextLng = existing.lng;
+  if (hasCoordUpdate) {
+    nextGmapUrl =
+      req.body.google_map_url !== undefined
+        ? sanitizeHttpUrl(req.body.google_map_url)
+        : existing.google_map_url || '';
+    if (req.body.lat === '' || req.body.lat === null) {
+      nextLat = null;
+    } else if (req.body.lat !== undefined) {
+      const la = Number(req.body.lat);
+      if (!Number.isFinite(la) || la < -90 || la > 90) {
+        return res.status(400).json({ error: 'Latitude must be between -90 and 90.' });
+      }
+      nextLat = la;
+    }
+    if (req.body.lng === '' || req.body.lng === null) {
+      nextLng = null;
+    } else if (req.body.lng !== undefined) {
+      const ln = Number(req.body.lng);
+      if (!Number.isFinite(ln) || ln < -180 || ln > 180) {
+        return res.status(400).json({ error: 'Longitude must be between -180 and 180.' });
+      }
+      nextLng = ln;
+    }
+    if ((nextLat === null || nextLng === null) && nextGmapUrl) {
+      const extracted = parseLatLngFields(nextLat, nextLng, nextGmapUrl);
+      if (nextLat === null && extracted.lat !== null) nextLat = extracted.lat;
+      if (nextLng === null && extracted.lng !== null) nextLng = extracted.lng;
+    }
+  }
 
   const parseOverride = (v, fallback) => {
     if (v === undefined) return fallback;
@@ -2463,7 +2520,8 @@ app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =>
   await db.run(
     `UPDATE users
      SET is_shop = ?, is_featured_shop = ?, is_verified = ?, account_type = ?, approval_status = ?, role = ?, status = ?,
-         max_vehicles_override = ?, max_houses_override = ?
+         max_vehicles_override = ?, max_houses_override = ?,
+         google_map_url = ?, lat = ?, lng = ?
      WHERE id = ?`,
     isShop,
     isFeaturedShop,
@@ -2474,8 +2532,34 @@ app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(async (req, res) =>
     status,
     maxVehiclesOverride,
     maxHousesOverride,
+    nextGmapUrl,
+    nextLat,
+    nextLng,
     id
   );
+
+  // Sync owner's vehicle listings when admin updates their rental coordinates
+  if (hasCoordUpdate) {
+    if (nextLat !== null && nextLng !== null) {
+      await db.run(
+        `UPDATE listings
+         SET google_map_url = ?, lat = ?, lng = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND category = 'vehicle'`,
+        nextGmapUrl,
+        nextLat,
+        nextLng,
+        id
+      );
+    } else if (nextGmapUrl !== (existing.google_map_url || '')) {
+      await db.run(
+        `UPDATE listings
+         SET google_map_url = ?, updated_at = datetime('now')
+         WHERE user_id = ? AND category = 'vehicle'`,
+        nextGmapUrl,
+        id
+      );
+    }
+  }
 
   if (approvalStatus !== 'approved' || status !== 'active') {
     await db.run('DELETE FROM sessions WHERE user_id = ?', id);

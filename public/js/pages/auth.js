@@ -357,50 +357,57 @@ export function renderRegister(root) {
   root.innerHTML = `
     <div class="container">
       <div class="auth-wrap auth-wrap-register">
-        <h1>Create Account</h1>
-        <p class="auth-sub" id="reg-sub-copy">Choose whether you are renting vehicles or properties (up to ${maxI} photo${maxI === 1 ? '' : 's'} per listing).</p>
+        <div class="reg-top-row">
+          <div>
+            <h1>Create Account</h1>
+            <p class="auth-sub" id="reg-sub-copy" style="margin-bottom:0;">Choose whether you are renting vehicles or properties (up to ${maxI} photo${maxI === 1 ? '' : 's'} per listing).</p>
+          </div>
+          <div class="reg-google-slot">
+            ${
+              pending
+                ? `
+              <div class="google-linked-note" style="margin:0;">
+                <div class="google-linked-meta">
+                  ${GOOGLE_G_ICON}
+                  <div>
+                    <strong>Connected with Google</strong>
+                    <span>${escapeHtml(pending.email)}</span>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline" id="google-unlink-btn">Change</button>
+              </div>
+            `
+                : renderGoogleButton('google-reg-btn', 'Continue with Google', 'OR SIGN UP WITH EMAIL')
+            }
+          </div>
+        </div>
         <div id="reg-error"></div>
 
-        ${
-          pending
-            ? `
-          <div class="google-linked-note">
-            <div class="google-linked-meta">
-              ${GOOGLE_G_ICON}
-              <div>
-                <strong>Connected with Google</strong>
-                <span>${escapeHtml(pending.email)} | Complete the required fields below.</span>
-              </div>
-            </div>
-            <button type="button" class="btn btn-sm btn-outline" id="google-unlink-btn">Use another account</button>
-          </div>
-        `
-            : renderGoogleButton('google-reg-btn', 'Continue with Google', 'OR SIGN UP WITH EMAIL')
-        }
-
         <form id="register-form" novalidate>
-          <div class="field">
-            <label>What are you renting? <span class="req-star">*</span></label>
-            <div class="inline-mode-switch" style="width:100%;">
-              <button type="button" style="flex:1;" data-reg-type="vehicle" class="active">Vehicles</button>
-              <button type="button" style="flex:1;" data-reg-type="house">Properties</button>
+          <div class="form-grid-2 reg-row-compact">
+            <div class="field">
+              <label>What are you renting? <span class="req-star">*</span></label>
+              <div class="inline-mode-switch" style="width:100%;">
+                <button type="button" style="flex:1;" data-reg-type="vehicle" class="active">Vehicles</button>
+                <button type="button" style="flex:1;" data-reg-type="house">Properties</button>
+              </div>
+              <input type="hidden" name="account_type" id="r-account-type" value="vehicle" />
+              <div class="field-hint" id="reg-type-hint">You can list up to ${maxV} vehicle${maxV === 1 ? '' : 's'} for rent. Each account supports one category only.</div>
             </div>
-            <input type="hidden" name="account_type" id="r-account-type" value="vehicle" />
-            <div class="field-hint" id="reg-type-hint">You can list up to ${maxV} vehicle${maxV === 1 ? '' : 's'} for rent. Each account supports one category only.</div>
-          </div>
 
-          <div class="field">
-            <label>Profile Image</label>
-            <div class="avatar-upload-preview">
-              ${avatarPreviewHtml}
-              <div>
-                <input id="r-avatar" name="avatar" type="file" accept="image/*" class="input" style="padding:6px;" />
-                <div class="field-hint">JPG, PNG, or WebP (max ${USER_MAX_PHOTO_MB} MB). Shown on your public rental profile page.</div>
+            <div class="field">
+              <label>Profile Image</label>
+              <div class="avatar-upload-preview">
+                ${avatarPreviewHtml}
+                <div style="flex:1;min-width:0;">
+                  <input id="r-avatar" name="avatar" type="file" accept="image/*" class="input" style="padding:5px 6px;" />
+                  <div class="field-hint">JPG, PNG, or WebP (max ${USER_MAX_PHOTO_MB} MB).</div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div class="form-grid-2">
+          <div class="form-grid-3 reg-row-compact">
             <div class="field">
               <label for="r-name">Full Name <span class="req-star">*</span></label>
               <input id="r-name" name="name" type="text" class="input" required value="${escapeHtml(pending?.name || '')}" placeholder="e.g. Mohamed Ashraff" />
@@ -411,34 +418,25 @@ export function renderRegister(root) {
               <input id="r-email" name="email" type="email" class="input ${pending ? 'is-locked-field' : ''}" required value="${escapeHtml(pending?.email || '')}" ${pending ? 'readonly' : ''} placeholder="you@example.com" />
               <span class="field-error" data-err="email"></span>
             </div>
-          </div>
-
-          ${
-            pending
-              ? `
             <div class="field">
               <label for="r-phone">Phone Number <span class="req-star">*</span></label>
               <input id="r-phone" name="phone" type="text" class="input" required placeholder="077 123 4567" />
               <span class="field-error" data-err="phone"></span>
             </div>
-          `
-              : `
-            <div class="form-grid-2">
-              <div class="field">
-                <label for="r-phone">Phone Number <span class="req-star">*</span></label>
-                <input id="r-phone" name="phone" type="text" class="input" required placeholder="077 123 4567" />
-                <span class="field-error" data-err="phone"></span>
-              </div>
+          </div>
+
+          <div class="${pending ? 'form-grid-2' : 'form-grid-3'} reg-row-compact">
+            ${
+              pending
+                ? ''
+                : `
               <div class="field">
                 <label for="r-pass">Password <span class="req-star">*</span></label>
                 <input id="r-pass" name="password" type="password" class="input" required minlength="6" placeholder="Min. 6 characters" />
                 <span class="field-error" data-err="password"></span>
               </div>
-            </div>
-          `
-          }
-
-          <div class="form-grid-2">
+            `
+            }
             <div class="field">
               <label for="r-area">Area <span class="req-star">*</span></label>
               <select id="r-area" name="area_id" class="select" required>
@@ -456,66 +454,63 @@ export function renderRegister(root) {
             </div>
           </div>
 
-          <div class="field">
-            <div class="latlng-head">
-              <label for="r-nic" class="latlng-title" style="margin:0;">NIC Number <span class="req-star">*</span></label>
-              <button type="button" class="help-link-btn" id="nic-help-btn">How to verify?</button>
-            </div>
-            <input id="r-nic" name="nic_number" type="text" class="input" required maxlength="12" placeholder="e.g. 991234567V or 200012345678" style="text-transform:uppercase;" />
-            <span class="field-error" data-err="nic_number"></span>
-            ${(() => {
-              const wa = getSiteWhatsAppInfo();
-              return `<div class="field-hint">Send your NIC number together with clear <strong>front &amp; back photos</strong> of your NIC on WhatsApp to ${
-                wa.href
-                  ? `<a href="${escapeHtml(wa.href)}" target="_blank" rel="noopener" style="font-weight:700;text-decoration:underline;color:var(--ink);">${escapeHtml(wa.display)}</a>`
-                  : `<strong>${escapeHtml(wa.display)}</strong>`
-              } for verification. Admin will approve your account only after verifying your NIC.</div>`;
-            })()}
-          </div>
-
-          <div class="field">
-            <label class="checkbox-row">
-              <input type="checkbox" name="is_shop" value="1" />
-              List my account as a local Rental Business
-            </label>
-          </div>
-
-          <div class="field">
-            <label for="r-gmap">Google Map Link <span class="req-star">*</span></label>
-            <input id="r-gmap" name="google_map_url" type="url" class="input" required placeholder="https://www.google.com/maps/@7.1265,80.0706,15z" />
-            <span class="field-error" data-err="google_map_url"></span>
-            <div class="field-hint" id="reg-gmap-hint">All vehicle listings you add will automatically use this shop location and cannot be changed per vehicle.</div>
-          </div>
-
-          <div class="field" style="margin-bottom:6px;">
-            <div class="latlng-head">
-              <span class="latlng-title">Map Coordinates (Latitude &amp; Longitude) <span class="req-star">*</span></span>
-              <button type="button" class="help-link-btn" id="latlng-help-btn">What's this? How to get it</button>
-            </div>
-          </div>
-          <div class="form-grid-2">
+          <div class="form-grid-2 reg-row-compact">
             <div class="field">
-              <label for="r-lat">Latitude <span class="req-star">*</span></label>
+              <div class="latlng-head">
+                <label for="r-nic" class="latlng-title" style="margin:0;">NIC Number <span class="req-star">*</span></label>
+                <button type="button" class="help-link-btn" id="nic-help-btn">How to verify?</button>
+              </div>
+              <input id="r-nic" name="nic_number" type="text" class="input" required maxlength="12" placeholder="e.g. 991234567V or 200012345678" style="text-transform:uppercase;" />
+              <span class="field-error" data-err="nic_number"></span>
+              ${(() => {
+                const wa = getSiteWhatsAppInfo();
+                return `<div class="field-hint">Send your NIC number + clear <strong>front &amp; back photos</strong> on WhatsApp to ${
+                  wa.href
+                    ? `<a href="${escapeHtml(wa.href)}" target="_blank" rel="noopener" style="font-weight:700;text-decoration:underline;color:var(--ink);">${escapeHtml(wa.display)}</a>`
+                    : `<strong>${escapeHtml(wa.display)}</strong>`
+                }. Admin approves only after NIC verification.</div>`;
+              })()}
+            </div>
+
+            <div class="field">
+              <label for="r-gmap">Google Map Link <span class="req-star">*</span></label>
+              <input id="r-gmap" name="google_map_url" type="url" class="input" required placeholder="https://www.google.com/maps/@7.1265,80.0706,15z" />
+              <span class="field-error" data-err="google_map_url"></span>
+              <div class="field-hint" id="reg-gmap-hint">All vehicle listings you add will automatically use this shop location and cannot be changed per vehicle.</div>
+            </div>
+          </div>
+
+          <div class="form-grid-3 reg-row-compact">
+            <div class="field">
+              <div class="latlng-head">
+                <label for="r-lat" class="latlng-title" style="margin:0;">Latitude <span class="req-star">*</span></label>
+              </div>
               <input id="r-lat" name="lat" type="number" step="0.000001" class="input" required placeholder="e.g. 7.126500" />
               <span class="field-error" data-err="lat"></span>
             </div>
             <div class="field">
-              <label for="r-lng">Longitude <span class="req-star">*</span></label>
+              <div class="latlng-head">
+                <label for="r-lng" class="latlng-title" style="margin:0;">Longitude <span class="req-star">*</span></label>
+                <button type="button" class="help-link-btn" id="latlng-help-btn">How to get it?</button>
+              </div>
               <input id="r-lng" name="lng" type="number" step="0.000001" class="input" required placeholder="e.g. 80.070600" />
               <span class="field-error" data-err="lng"></span>
             </div>
+            <div class="field">
+              <label for="r-bio">Short Bio (Optional)</label>
+              <textarea id="r-bio" name="bio" class="textarea reg-bio-compact" placeholder="What you offer, hours, pickup point..."></textarea>
+            </div>
           </div>
 
-          <div class="field">
-            <label for="r-bio">Short Bio (Optional)</label>
-            <textarea id="r-bio" name="bio" class="textarea" style="min-height:74px;" placeholder="Tell renters what you offer, opening hours, or pickup point."></textarea>
+          <div class="reg-submit-row" style="justify-content:flex-end;">
+            <div class="reg-submit-actions">
+              <button type="submit" class="btn btn-yellow btn-lg" id="reg-submit">${pending ? 'Complete Sign Up' : 'Sign Up with Email'}</button>
+              <span style="font-size:13px;color:var(--muted);">
+                Already have an account? <a href="/login" data-link style="font-weight:700;text-decoration:underline;color:var(--ink);">Sign In</a>
+              </span>
+            </div>
           </div>
-
-          <button type="submit" class="btn btn-yellow btn-lg btn-block" id="reg-submit">${pending ? 'Complete Sign Up' : 'Sign Up with Email'}</button>
         </form>
-        <p style="margin:18px 0 0;font-size:13.5px;text-align:center;color:var(--muted);">
-          Already have an account? <a href="/login" data-link style="font-weight:700;text-decoration:underline;color:var(--ink);">Sign In</a>
-        </p>
       </div>
     </div>
   `;
