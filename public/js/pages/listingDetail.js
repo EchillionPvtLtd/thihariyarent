@@ -49,7 +49,7 @@ export async function renderListingDetail(root, listingId) {
     listing.google_map_url ||
     listing.owner_google_map_url ||
     `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}`;
-  const gmapEmbedUrl = `https://maps.google.com/maps?q=${encodeURIComponent(`${lat},${lng}`)}&z=15&output=embed`;
+  const gmapEmbedUrl = `https://www.google.com/maps/embed?origin=mfe&pb=!1m3!2m1!1s${encodeURIComponent(`${lat},${lng}`)}!6i15`;
 
   const specRows = isVeh
     ? [
@@ -174,13 +174,17 @@ export async function renderListingDetail(root, listingId) {
             </div>
 
             <div class="ld-gmap-wrap">
-              <iframe
-                class="ld-gmap"
-                src="${escapeHtml(gmapEmbedUrl)}"
-                loading="lazy"
-                referrerpolicy="no-referrer-when-downgrade"
-                title="Google Map Location"
-              ></iframe>
+              <div class="ld-gmap-stage is-loading" id="ld-gmap-stage">
+                <span class="spinner" aria-hidden="true"></span>
+                <iframe
+                  class="ld-gmap"
+                  id="ld-gmap-frame"
+                  src="${escapeHtml(gmapEmbedUrl)}"
+                  loading="eager"
+                  referrerpolicy="no-referrer-when-downgrade"
+                  title="Google Map Location"
+                ></iframe>
+              </div>
               <div class="ld-gmap-meta">
                 ${addressFull ? `<span>${escapeHtml(addressFull)}</span>` : '<span>Location</span>'}
                 <div class="ld-gmap-links">
@@ -229,6 +233,10 @@ export async function renderListingDetail(root, listingId) {
       </div>
     </section>
   `;
+
+  const gmapFrame = document.getElementById('ld-gmap-frame');
+  const gmapStage = document.getElementById('ld-gmap-stage');
+  gmapFrame?.addEventListener('load', () => gmapStage?.classList.remove('is-loading'), { once: true });
 
   root.querySelectorAll('[data-thumb-src]').forEach((btn) => {
     btn.addEventListener('click', () => {

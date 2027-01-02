@@ -3723,12 +3723,37 @@ button {
   flex-direction: column;
 }
 
+.ld-gmap-stage {
+  position: relative;
+  flex: 1;
+  min-height: 170px;
+  background: var(--soft);
+  display: flex;
+  overflow: hidden;
+}
+
+.ld-gmap-stage .spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: -14px 0 0 -14px;
+  z-index: 1;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.ld-gmap-stage:not(.is-loading) .spinner {
+  opacity: 0;
+}
+
 .ld-gmap {
+  position: relative;
+  z-index: 2;
   width: 100%;
   flex: 1;
   min-height: 170px;
   border: 0;
-  background: var(--soft);
+  background: transparent;
   display: block;
 }
 
@@ -12668,9 +12693,10 @@ body.is-account-page #mobile-scroll-nav {
 .fb-identity-row {
   position: relative;
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 24px;
-  padding: 0 0 20px;
+  min-height: 104px;
+  padding: 0 0 18px;
 }
 
 .fb-avatar-wrap {
@@ -12794,7 +12820,8 @@ body.is-account-page #mobile-scroll-nav {
 
 .fb-actions {
   flex-shrink: 0;
-  padding-top: 12px;
+  padding-top: 14px;
+  align-self: flex-start;
 }
 
 .fb-owner-actions {
@@ -12872,6 +12899,42 @@ body.is-account-page #mobile-scroll-nav {
 
 .fb-tabs-wrap {
   border-top: 1px solid #e4e6eb;
+}
+
+/* Desktop public user section (/users/:id): no cover photo, balanced alignment */
+@media (min-width: 721px) and (orientation: landscape),
+(min-width: 1081px) {
+  .fb-profile-shell:not(.is-owner) .fb-cover-wrap {
+    display: none;
+  }
+
+  .fb-profile-shell:not(.is-owner) .fb-identity-row {
+    align-items: center;
+    gap: 24px;
+    min-height: 0;
+    padding: 28px 0 24px;
+  }
+
+  .fb-profile-shell:not(.is-owner) .fb-avatar-wrap {
+    margin-top: 0;
+  }
+
+  .fb-profile-shell:not(.is-owner) .fb-avatar {
+    width: 120px;
+    height: 120px;
+    font-size: 40px;
+    border: 3px solid #e5e7eb;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  }
+
+  .fb-profile-shell:not(.is-owner) .fb-info {
+    padding-top: 0;
+  }
+
+  .fb-profile-shell:not(.is-owner) .fb-actions {
+    padding-top: 0;
+    align-self: center;
+  }
 }
 
 .fb-tabs {

@@ -45,7 +45,8 @@ export function renderHeader() {
     path === '/login' ||
     path === '/register' ||
     path === '/contact' ||
-    /^\/listings\/\d+\/?$/.test(path);
+    /^\/listings\/\d+\/?$/.test(path) ||
+    /^\/users\/\d+\/?$/.test(path);
   header.classList.toggle('is-home', isHome);
   const siteName = state.settings.site_name || 'Thihariya Rent';
   const isActive = (target) => {
